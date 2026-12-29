@@ -1,0 +1,7 @@
+out/
+sdk/
+*.sid
+klatki.txt
+przebieg.txt
+ustawienia-licytacji.json
+ustawienia.properties

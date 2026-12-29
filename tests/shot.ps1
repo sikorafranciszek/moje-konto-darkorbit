@@ -1,0 +1,7 @@
+param($id,$dir)
+Add-Type -ReferencedAssemblies System.Drawing @'
+using System;using System.Text;using System.Drawing;using System.Collections.Generic;using System.Runtime.InteropServices;
+public class D1{delegate bool E(IntPtr h,IntPtr l);[DllImport("user32.dll")]static extern bool EnumWindows(E e,IntPtr l);[DllImport("user32.dll")]static extern uint GetWindowThreadProcessId(IntPtr h,out uint p);[DllImport("user32.dll")]static extern bool IsWindowVisible(IntPtr h);[DllImport("user32.dll")]static extern bool IsIconic(IntPtr h);[DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern int GetWindowText(IntPtr h,StringBuilder s,int n);[DllImport("user32.dll")]static extern bool PrintWindow(IntPtr h,IntPtr dc,uint f);[DllImport("user32.dll")]static extern bool GetWindowRect(IntPtr h,out R r);[DllImport("user32.dll")]static extern bool SetProcessDpiAwarenessContext(IntPtr c);struct R{public int a,b,c,d;}
+public static List<string> S(uint id,string dir){SetProcessDpiAwarenessContext((IntPtr)(-4));var o=new List<string>();int n=0;EnumWindows((h,l)=>{uint p;GetWindowThreadProcessId(h,out p);if(p!=id||!IsWindowVisible(h))return true;R r;GetWindowRect(h,out r);var s=new StringBuilder(200);GetWindowText(h,s,200);int w=r.c-r.a,q=r.d-r.b;o.Add(n+" '"+s+"' "+w+"x"+q+" iconic "+IsIconic(h));if(w>100&&q>100&&!IsIconic(h)){using(var b=new Bitmap(w,q))using(var g=Graphics.FromImage(b)){var d=g.GetHdc();PrintWindow(h,d,2);g.ReleaseHdc(d);b.Save(dir+"\\dw"+n+".png");}}n++;return true;},IntPtr.Zero);return o;}}
+'@
+[D1]::S([uint32]$id,$dir)

@@ -1,0 +1,16 @@
+#!/bin/bash
+# Builds and runs all tests, from Git Bash with Node 22. No account is used. Test windows open for about a minute.
+cd "$(dirname "$0")/.." || exit 1; mkdir -p out/tests
+cmd //c 'tests\build_tests.bat' > out/tests/build.txt 2>&1 || { cat out/tests/build.txt; exit 1; }
+exe="$PWD/out/Moje konto DarkOrbit.exe"; ocx="$(cygpath -w "$APPDATA/DarkBot/lib/DarkFlash.ocx")"; T="$(cygpath -m "$PWD/out/tests")"; failed=0
+node tests/make_as3_swf.js out/tests/game60.swf; node tests/make_as3_swf.js out/tests/busy.swf 100
+run(){ "${@:2}" > "out/tests/$1.txt" 2>&1 || { echo "FAILED $1"; tail -5 "out/tests/$1.txt"; return 1; }; echo "ok $1"; }
+run game_call out/tests/game_call_test.exe || failed=1
+# These measure time, so one after another
+run fps out/tests/fps_test.exe "$ocx" "$(cygpath -w "$PWD/out/tests/game60.swf")" || failed=1
+run busy out/tests/busy_test.exe "$ocx" "$(cygpath -w "$PWD/out/tests/busy.swf")" || failed=1
+run auctions node tests/drive.js "$exe" tests/shot.ps1 "$T" auctions & a=$!
+run game node tests/drive.js "$exe" tests/shot.ps1 "$T" game & b=$!
+run place node tests/page_place.js "$exe" tests/tree.ps1 tests/size.ps1 "$T/place" & c=$!
+wait $a || failed=1; wait $b || failed=1; wait $c || failed=1
+[ $failed = 0 ] && echo "ALL PASSED"; exit $failed

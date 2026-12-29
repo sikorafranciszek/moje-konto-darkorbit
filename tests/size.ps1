@@ -1,0 +1,3 @@
+param([int]$id,[int]$cmd)
+Add-Type 'using System;using System.Runtime.InteropServices;public class Z1{delegate bool E(IntPtr h,IntPtr l);[DllImport("user32.dll")]static extern bool EnumWindows(E e,IntPtr l);[DllImport("user32.dll")]static extern uint GetWindowThreadProcessId(IntPtr h,out uint p);[DllImport("user32.dll")]static extern bool IsWindowVisible(IntPtr h);[DllImport("user32.dll")]static extern bool ShowWindow(IntPtr h,int c);public static void S(uint id,int c){EnumWindows((h,l)=>{uint p;GetWindowThreadProcessId(h,out p);if(p==id&&IsWindowVisible(h)){ShowWindow(h,c);return false;}return true;},IntPtr.Zero);}}'
+[Z1]::S([uint32]$id,$cmd)
