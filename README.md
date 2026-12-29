@@ -11,7 +11,7 @@ Projekt nie jest powiązany z Bigpointem. **Automatyczne licytowanie i zmieniony
 ## Czego potrzebujesz
 
 - 64-bitowego Windowsa 10 lub 11 ze składnikiem [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/). Na Windowsie 11 zwykle już jest.
-- Pliku Flasha z [DarkBota](https://github.com/darkbot-reloaded/DarkBot). Uruchom DarkBota raz, a sam zapisze go w `%APPDATA%\DarkBot\lib\DarkFlash.ocx`. Tego pliku tu nie ma, bo nie należy do tego projektu.
+- Pliku Flasha do samej gry. Jeśli masz [DarkBota](https://github.com/darkbot-reloaded/DarkBot), program użyje jego pliku. Jeśli nie, w zakładce **Gra** pojawi się przycisk **Pobierz Flash (13 MB)**. Pobiera on ten sam plik z serwera DarkBota i zapisuje go tylko wtedy, gdy zgadza się suma kontrolna.
 
 ## Jak uruchomić
 
@@ -58,4 +58,4 @@ powershell -ExecutionPolicy Bypass -File get_sdk.ps1
 .\build.bat
 ```
 
-Program powstanie w folderze `out`. Testy uruchomisz w Git Bash przez `tests/run.sh`, potrzebny jest do nich Node 22 i plik Flasha. Nie używają żadnego konta.
+Program powstanie w folderze `out`. Testy uruchomisz w Git Bash przez `tests/run.sh`, potrzebny jest do nich Node 22 i plik Flasha od DarkBota. Nie używają żadnego konta.

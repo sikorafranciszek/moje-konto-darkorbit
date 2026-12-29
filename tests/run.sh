@@ -12,5 +12,6 @@ run busy out/tests/busy_test.exe "$ocx" "$(cygpath -w "$PWD/out/tests/busy.swf")
 run auctions node tests/drive.js "$exe" tests/shot.ps1 "$T" auctions & a=$!
 run game node tests/drive.js "$exe" tests/shot.ps1 "$T" game & b=$!
 run place node tests/page_place.js "$exe" tests/tree.ps1 tests/size.ps1 "$T/place" & c=$!
-wait $a || failed=1; wait $b || failed=1; wait $c || failed=1
+run no_flash node tests/no_flash.js "$exe" tests/shot.ps1 "$T/no_flash" "$(cygpath -m "$APPDATA/DarkBot/lib/DarkFlash.ocx")" & d=$!
+wait $a || failed=1; wait $b || failed=1; wait $c || failed=1; wait $d || failed=1
 [ $failed = 0 ] && echo "ALL PASSED"; exit $failed

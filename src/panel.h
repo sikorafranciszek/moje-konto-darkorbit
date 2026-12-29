@@ -27,7 +27,7 @@ dialog{background:#1a202a;color:#dfe6ee;border:1px solid #303948;border-radius:1
 dialog ul{margin:12px 0;padding:0;list-style:none;max-height:240px;overflow:auto}dialog li{display:flex;justify-content:space-between;gap:14px;padding:6px 0;border-bottom:1px solid #28303d}dialog .acts{justify-content:flex-end;margin-top:18px}dialog .acts .main{flex:none}
 </style>
 <div id="game" hidden><div><h1>DarkOrbit</h1><p>Gra uruchomi się w tym oknie, na tym samym koncie. Jeśli bot lub inny klient jest teraz w grze, zostanie rozłączony.</p>
-<button class="main" id="play">Uruchom grę</button><p id="gmsg" class="bad"></p><p>F11 włącza i wyłącza pełny ekran. Możesz przechodzić do innych zakładek, gra działa dalej.</p></div></div>
+<button class="main" id="play">Uruchom grę</button><button class="main" id="flash" hidden>Pobierz Flash (13 MB)</button><p id="gmsg" class="bad"></p><p>F11 włącza i wyłącza pełny ekran. Możesz przechodzić do innych zakładek, gra działa dalej.</p></div></div>
 <div id="auctions"><div id="left"><div class="tools"><div class="seg" id="cats"></div><input type="text" id="find" placeholder="Szukaj przedmiotu" spellcheck="false"><label style="display:flex;gap:7px;align-items:center;color:#aab6c4"><input type="checkbox" id="only">Tylko zaznaczone</label><span class="gap"></span><button id="load">Odśwież</button></div>
 <div class="list"><table><thead><tr><th style="width:36px"></th><th>Przedmiot</th><th>Aukcja</th><th class="n">Teraz</th><th class="n">Twoja oferta</th><th class="n">Dam najwyżej</th></tr></thead><tbody id="rows"></tbody></table><div class="empty" id="empty">Wczytuję aukcje...</div></div></div>
 <div id="right"><div class="credits"><small>Kredyty</small><b id="credits">–</b></div><div class="clocks" id="clocks"></div>
@@ -70,6 +70,7 @@ function begin(isDry){const before=num($('before').value),step=num($('step').val
  const go=()=>send('start',before,step,reserve,minute,isDry?1:0,...chosen.flatMap(i=>[i.key,i.name,i.cat,i.max]));if(isDry)return go();
  $('list').replaceChildren(...chosen.map(i=>{const l=el('li','',i.name+' ('+NAMES[i.cat].toLowerCase()+')');l.append(el('b','',fmt(i.max)));return l}));$('yes').onclick=()=>{$('ask').close();go()};$('ask').showModal()}
 $('real').onclick=()=>begin(false);$('dry').onclick=()=>begin(true);$('no').onclick=()=>$('ask').close();$('stop').onclick=()=>{$('stop').disabled=true;send('stop')};$('load').onclick=()=>{note('');send('load')};
+$('flash').onclick=()=>{$('gmsg').textContent='';$('flash').disabled=true;$('flash').textContent='Pobieram...';send('flash')};
 $('play').onclick=()=>{$('gmsg').textContent='';$('play').disabled=true;$('play').textContent='Łączę...';send('play')};
 setInterval(()=>{IDS.forEach((c,i)=>{const b=$('clocks').children[i].lastChild,e=ends[c];if(!e){b.textContent='–';b.className='';return}const s=Math.max(0,Math.round((e-Date.now())/1000)),p=n=>String(n).padStart(2,'0');b.textContent=(s>=86400?Math.floor(s/86400)+' d ':'')+p(Math.floor(s/3600)%24)+':'+p(Math.floor(s/60)%60)+':'+p(s%60);b.className=s<60?'warn':''});
  // A new round has started
@@ -81,6 +82,7 @@ chrome.webview.addEventListener('message',({data:m})=>{
  if(m.t==='state'){if(m.running!==running)$('stop').disabled=false;busy=m.busy;running=m.running;dry=m.dry;$('stop').textContent=dry?'Zatrzymaj próbę':'Zatrzymaj licytowanie';state()}
  if(m.t==='page'){const old=new Map(items.map(i=>[i.key,i]));for(const i of m.items)old.set(i.key,i);items=m.all?m.items:[...old.values()];ends=m.ends;if(m.credits>=0)$('credits').textContent=fmt(m.credits);state()}
  if(m.t==='log')log(m.time,m.text);if(m.t==='problem')note(m.text,m.captcha);
- if(m.t==='game'){$('play').disabled=false;$('play').textContent='Uruchom grę';$('gmsg').textContent=m.text}});
+ if(m.t==='flash')$('flash').textContent='Pobieram... '+m.percent+'%';
+ if(m.t==='game'){$('play').hidden=!!m.flash;$('flash').hidden=!m.flash;$('flash').disabled=false;$('flash').textContent='Pobierz Flash (13 MB)';$('gmsg').className=m.flash?'':'bad';$('play').disabled=false;$('play').textContent='Uruchom grę';$('gmsg').textContent=m.text}});
 state();send('ready');
 </script></html>)HTML";

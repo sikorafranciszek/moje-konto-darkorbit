@@ -8,6 +8,7 @@
 #include <wrl.h>
 #include "WebView2.h"
 #include "WebView2EnvironmentOptions.h"
+#include "flash_file.h"
 #include "flash_host.h"
 #include "game_page.h"
 #include "auctions.h"
@@ -33,16 +34,17 @@ static std::wstring server;
 static std::string session; // The SID, only while logged in
 static bool loggedIn, starting;
 static UINT testWait = 900; // Before the made-up login, 4th argument
+static int testPort;        // Where --test-flash gets the file from, 5th argument
 static std::wstring testUrl, testMode; // For development: --test <address>, --test-auctions <address>, --test-game <movie>
 
 enum View { PAGES, AUCTIONS, GAME };
 static View shown = PAGES;
-static const UINT TO_PANEL = WM_APP + 1, GAME_READY = WM_APP + 2, OPEN_PAGE = WM_APP + 3;
+static const UINT TO_PANEL = WM_APP + 1, GAME_READY = WM_APP + 2, OPEN_PAGE = WM_APP + 3, FLASH_GOT = WM_APP + 4;
 static int account; // Goes up on login and logout, so late answers for another session are dropped
 
 static HWND gameWindow;
 static std::unique_ptr<FlashHost> game;
-static bool gameStarting, fullScreen;
+static bool gameStarting, fullScreen, gettingFlash;
 static int frames = 240; // A second, in the game. 0 when this Flash can't do more than 60.
 
 static std::shared_ptr<auctions::Client> auctionClient;
@@ -244,12 +246,31 @@ static void callPage(const std::wstring& request) {
     page->ExecuteScript((LR"((()=>{const p=new DOMParser().parseFromString(")" + xml + LR"(",'text/xml');const v=e=>{switch(e.tagName){case'string':return e.textContent;case'number':return+e.textContent;case'true':return true;case'false':return false;case'null':return null;case'array':return[...e.children].map(x=>v(x.children[0]));case'object':return Object.fromEntries([...e.children].map(x=>[x.id||x.getAttribute('id'),v(x.children[0])]));}};const a=p.querySelector('arguments'),f=")" + name + LR"(".split('.').reduce((o,k)=>o&&o[k],window);if(typeof f==='function')f(...(a?[...a.children].map(v):[]))})())").c_str(), nullptr);
 }
 
-static std::wstring ocxPath() {
-    PWSTR roaming = nullptr;
-    SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &roaming);
-    std::wstring path = std::wstring(roaming ? roaming : L"") + L"\\DarkBot\\lib\\DarkFlash.ocx";
-    CoTaskMemFree(roaming);
+static std::wstring besideProgram(const wchar_t* name) {
+    wchar_t path[MAX_PATH];
+    GetModuleFileNameW(nullptr, path, MAX_PATH);
+    std::wstring p = path;
+    return p.substr(0, p.find_last_of(L'\\') + 1) + name;
+}
+
+static std::wstring knownFolder(REFKNOWNFOLDERID id) {
+    PWSTR s = nullptr;
+    SHGetKnownFolderPath(id, 0, nullptr, &s);
+    std::wstring path = s ? s : L"";
+    CoTaskMemFree(s);
     return path;
+}
+
+static bool exists(const std::wstring& path) { return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES; }
+
+// Where the Flash file is put when this program downloads it
+static std::wstring ownOcx() {
+    return testMode == L"--test-flash" ? besideProgram(L"DarkFlash.ocx") : knownFolder(FOLDERID_LocalAppData) + L"\\MojeKontoDarkOrbit\\DarkFlash.ocx";
+}
+
+static std::wstring ocxPath() {
+    std::wstring darkBots = knownFolder(FOLDERID_RoamingAppData) + L"\\DarkBot\\lib\\DarkFlash.ocx";
+    return testMode != L"--test-flash" && exists(darkBots) ? darkBots : ownOcx();
 }
 
 static void showFlash(const std::vector<std::wstring>& m) { // flash, id, address, base, vars, rect
@@ -318,7 +339,6 @@ static void handle(MSG& msg) {
 
 static void startGame(const GameStart& start) {
     closeGame();
-    if (GetFileAttributesW(ocxPath().c_str()) == INVALID_FILE_ATTRIBUTES) return gameFailed("Brak pliku Flash. Uruchom raz DarkBota, on go pobierze, a potem włącz ten program ponownie.");
     gameWindow = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, -3000, 0, 1280, 800, window, nullptr, GetModuleHandleW(nullptr), nullptr);
     try {
         layout();
@@ -347,13 +367,6 @@ static void openGameInThread() {
 
 // ---- Bidding
 
-static std::wstring besideProgram(const wchar_t* name) {
-    wchar_t path[MAX_PATH];
-    GetModuleFileNameW(nullptr, path, MAX_PATH);
-    std::wstring p = path;
-    return p.substr(0, p.find_last_of(L'\\') + 1) + name;
-}
-
 static const wchar_t* SETTINGS = L"ustawienia-licytacji.json";
 
 static void saveSettings(const std::string& json) { // Written by the panel, items and limits only
@@ -378,6 +391,7 @@ static const wchar_t* FRAMES = L"klatki.txt";
 static bool goodFrames(int n) { return n == 60 || n == 90 || n == 120 || n == 144 || n == 160 || n == 165 || n == 180 || n == 240; }
 
 static void setUpFrames() {
+    frames = 240;
     if (!frameRate::prepare(LoadLibraryW(ocxPath().c_str()))) { frames = 0; return; }
     FILE* f = nullptr;
     int saved = 0;
@@ -490,6 +504,34 @@ static void startBidding(const std::vector<std::wstring>& m) { // start, seconds
     }).detach();
 }
 
+static const char* TEST_START = "lang=pl&userID=1&sessionID=0&basePath=spacemap&pid=0&cdn=https%3A%2F%2Fdarkorbit-22.bpsecure.com%2F"
+        "&useHash=0&host=https://gbl6.darkorbit.com&browser=Unknown&fullscreen=1&gameclientPath=spacemap&gameclientAllowedInitDelay=10"
+        "&requestScheme=https&useDeviceFonts=0&display2d=1&autoStartEnabled=1&mapID=1&allowChat=0";
+
+static void startTestGame() { startGame({narrow(testUrl), "https://gbl6.darkorbit.com/", 0, TEST_START}); }
+
+static void offerFlash(const std::string& text) { tellPanel(L"{\"t\":\"game\",\"flash\":true,\"text\":" + quoted(text) + L"}"); }
+
+static void play() {
+    if (gettingFlash) return;
+    if (!exists(ocxPath())) return offerFlash("Gra potrzebuje pliku Flash, a na tym komputerze go nie ma. Program może pobrać go z serwera DarkBota i sprawdzić, czy to właściwy plik.");
+    if (testMode == L"--test-flash") return startTestGame();
+    openGameInThread();
+}
+
+static void getFlash() {
+    if (gettingFlash) return;
+    gettingFlash = true;
+    std::wstring to = ownOcx();
+    SHCreateDirectoryExW(nullptr, to.substr(0, to.find_last_of(L'\\')).c_str(), nullptr);
+    std::thread([to] {
+        auto* problem = new std::string;
+        try { flashFile::download(to, [](int percent) { PostMessageW(window, FLASH_GOT, percent, 0); }, testMode == L"--test-flash" ? testPort : 0); }
+        catch (const std::exception& e) { *problem = e.what(); }
+        PostMessageW(window, FLASH_GOT, 101, (LPARAM) problem);
+    }).detach();
+}
+
 static void fromPanel(const std::wstring& text) {
     auto m = split(text, L'\n');
     if (m[0] == L"ready") sendSettings();
@@ -498,7 +540,8 @@ static void fromPanel(const std::wstring& text) {
     if (m[0] == L"load") loadAuctions();
     if (m[0] == L"start") startBidding(m);
     if (m[0] == L"stop" && auctionStop) auctionStop->set();
-    if (m[0] == L"play") openGameInThread();
+    if (m[0] == L"play") play();
+    if (m[0] == L"flash") getFlash();
     if (m[0] == L"page" && m.size() == 2) { show(PAGES); page->Navigate(address(m[1]).c_str()); }
 }
 
@@ -743,6 +786,17 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
             else gameFailed(answer->error);
             return 0;
         }
+        case FLASH_GOT: {
+            if (w <= 100) return tellPanel(L"{\"t\":\"flash\",\"percent\":" + std::to_wstring(w) + L"}"), 0;
+            std::unique_ptr<std::string> problem((std::string*) l);
+            gettingFlash = false;
+            if (!problem->empty()) return offerFlash(*problem), 0;
+            setUpFrames(); // It wasn't possible without the file
+            tellStates();
+            tellPanel(L"{\"t\":\"game\",\"text\":\"\"}");
+            if (loggedIn && !game) play();
+            return 0;
+        }
         case OPEN_PAGE: {
             std::unique_ptr<std::wstring> action((std::wstring*) l);
             if ((int) w != account || !loggedIn) return 0;
@@ -767,11 +821,10 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
             session = "abcdef1234567890"; // Made up
             setLogin(true, L"test");
             if (testMode == L"--test-auctions") return show(AUCTIONS), 0;
+            if (testMode == L"--test-flash") return show(GAME), 0; // As on a computer without the Flash file
             if (testMode == L"--test-game") { // The game's public start screen, without an account
                 shown = GAME;
-                startGame({narrow(testUrl), "https://gbl6.darkorbit.com/", 0, "lang=pl&userID=1&sessionID=0&basePath=spacemap&pid=0&cdn=https%3A%2F%2Fdarkorbit-22.bpsecure.com%2F"
-                        "&useHash=0&host=https://gbl6.darkorbit.com&browser=Unknown&fullscreen=1&gameclientPath=spacemap&gameclientAllowedInitDelay=10"
-                        "&requestScheme=https&useDeviceFonts=0&display2d=1&autoStartEnabled=1&mapID=1&allowChat=0"});
+                startTestGame();
                 return 0;
             }
             page->Navigate(testUrl.c_str());
@@ -791,7 +844,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     OleInitialize(nullptr);
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-    if (argc >= 3 && !wcsncmp(argv[1], L"--test", 6)) { if (argc > 3) testWait = _wtoi(argv[3]); testMode = argv[1]; testUrl = argv[2]; }
+    if (argc >= 3 && !wcsncmp(argv[1], L"--test", 6)) { if (argc > 3) testWait = _wtoi(argv[3]); if (argc > 4) testPort = _wtoi(argv[4]); testMode = argv[1]; testUrl = argv[2]; }
 
     setUpFrames();
     dontSlowDown();
