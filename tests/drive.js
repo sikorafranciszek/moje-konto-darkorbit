@@ -15,7 +15,7 @@ async function views(){const got={};for(let n=0;n<60&&!(got.bar&&got.panel);n++)
  for(const t of list){if(t.type!=='page'||Object.values(got).some(v=>v.id===t.id))continue;const ws=new WebSocket(t.webSocketDebuggerUrl);await new Promise(r=>ws.onopen=r);let n=0;const wait={};ws.onmessage=e=>{const m=JSON.parse(e.data);if(wait[m.id])wait[m.id](m)};
   const run=x=>new Promise(r=>{wait[++n]=m=>r(m.result?.result?.value);ws.send(JSON.stringify({id:n,method:'Runtime.evaluate',params:{expression:x,awaitPromise:true,returnByValue:true}}))});
   const kind=await run(`document.getElementById('auctions')?'panel':document.getElementById('bar')?'bar':'page'`);got[kind]={id:t.id,run}}}return got}
-site.listen(0,'127.0.0.1',async function(){const dir=path.join(out,what);fs.rmSync(dir,{recursive:true,force:true});fs.mkdirSync(dir,{recursive:true});const copy=path.join(dir,'t.exe');fs.copyFileSync(exe,copy);
+site.listen(0,'127.0.0.1',async function(){const dir=path.join(out,what);fs.rmSync(dir,{recursive:true,force:true,maxRetries:10,retryDelay:300});fs.mkdirSync(dir,{recursive:true});const copy=path.join(dir,'t.exe');fs.copyFileSync(exe,copy);
  const settings=path.join(dir,'ustawienia-licytacji.json');
  if(what==='auctions')fs.writeFileSync(settings,JSON.stringify({before:'12',step:'10.000',reserve:'1.000.000',minute:'auto',items:{'hour|loot_0|Osłona SG3N-B02':{on:true,max:200000},'hour|loot_1|CPU auto-rakiety':{on:true,max:50000},'day|loot_0|Osłona SG3N-B02':{on:false,max:777}}}));
  const args=what==='game'?['--test-game',process.env.MOVIE||'https://darkorbit-22.bpsecure.com/spacemap/loadingscreen.swf']:['--test-auctions','http://127.0.0.1:'+this.address().port];
@@ -25,6 +25,7 @@ site.listen(0,'127.0.0.1',async function(){const dir=path.join(out,what);fs.rmSy
  if(what==='auctions'){
   check('items of three auctions, names only as text',await panel.run(`document.querySelectorAll('#rows tr').length===12&&!document.querySelector('#rows b')&&$('rows').textContent.includes('LF-3 <b>test</b>')`));
   check('saved choices are back',await panel.run(`[...document.querySelectorAll('#rows input[type=checkbox]')].filter(x=>x.checked).length===2&&$('reserve').value==='1.000.000'`));
+  check('and also when they come after the list',await panel.run(`(()=>{const was=saved,v=Object.fromEntries(FIELDS.map(f=>[f,$(f).value]));saved={};rows.clear();draw();const none=[...document.querySelectorAll('#rows input[type=checkbox]')].filter(x=>x.checked).length;receive({t:'settings',data:{...v,items:was}});return none===0&&[...document.querySelectorAll('#rows input[type=checkbox]')].filter(x=>x.checked).length===2})()`));
   const scrolls=await panel.run(`(()=>{const l=document.querySelector('.list'),b=$('rows'),kept=[...b.children],g=$('log');for(let i=0;i<60;i++){b.append(kept[0].cloneNode(true));const d=document.createElement('div');d.textContent='x';g.append(d)}l.scrollTop=1e6;g.scrollTop=1e6;const last=b.lastChild.getBoundingClientRect(),r=[l.scrollTop>500,last.bottom<=innerHeight+1,g.scrollTop>100,g.getBoundingClientRect().bottom<=innerHeight+1];b.replaceChildren(...kept);g.replaceChildren();l.scrollTop=0;return r.join()})()`);check('long lists scroll to their end: '+scrolls,scrolls==='true,true,true,true');
   await panel.run(`$('real').click()`);await sleep(300);check('asks before spending, nothing sent yet',await panel.run(`$('ask').open&&$('list').textContent`)==='Osłona SG3N-B02 (godzinna)200.000CPU auto-rakiety (godzinna)50.000'&&!log.length);windows('ask');
   await panel.run(`$('yes').click()`);await sleep(500);check('shows it is on, fields locked',await panel.run(`!$('stop').hidden&&$('real').hidden&&$('step').disabled`)&&await bar.run(`$('dot').className==='real'&&$('dot').style.display!=='none'`));
@@ -32,6 +33,9 @@ site.listen(0,'127.0.0.1',async function(){const dir=path.join(out,what);fs.rmSy
   while(Date.now()<end-1000&&!log.includes('ROUND'))await sleep(500);await sleep(3500);await bar.run(`document.querySelector('[data-view=auctions]').click()`);await sleep(4000);windows('after');
   console.log('      bids',log.join(' '));check('bid from behind another tab, over the answer, within limits',log.filter(x=>x!=='ROUND').join()==='0:20000,1:57500'.replace(',1:57500','')+',0:35000');
   console.log(await panel.run(`$('log').innerText`));
+  await bar.run(`document.querySelector('[data-view=stats]').click()`);await sleep(500);check('statistics tab',await panel.run(`!$('stats').hidden&&$('auctions').hidden&&$('game').hidden`));
+  await panel.run(`receive({t:'stats',on:true,seconds:5400,rows:[[42156122,1500000,20000,1000000,1250000],[640707,5100,0,3400,3600],[67795001,90000,0,60000,-1],[-72,0,0,-1,-1]]})`);windows('stats');check('shows what is earned in an hour',await panel.run(`[$('c0').textContent,$('c1').textContent,$('l1').textContent,$('stime').textContent,$('srows').children[0].children[1].textContent,$('srows').children[3].children[1].textContent,$('srows').children[3].children[4].textContent].join('|')`)==='1.000.000|3.400|Ostatnie 10 minut: 3.600/h|Czas gry: 1 h 30 min|42.156.122|-72|liczę...');
+  await bar.run(`document.querySelector('[data-view=auctions]').click()`);await sleep(300);
   const n=requests;await panel.run(`$('stop').click()`);await sleep(1200);check('stops',await panel.run(`$('stop').hidden&&!$('real').hidden&&$('note').hidden`));
   await panel.run(`$('step').value='20000';$('step').oninput()`);await sleep(900);check('saves choices',JSON.parse(fs.readFileSync(settings,'utf8')).step==='20000'&&JSON.parse(fs.readFileSync(settings,'utf8')).items['day|loot_0|Osłona SG3N-B02'].max===777);
   check('keeps a log without the session',/wysłana stawka 20\.000/.test(fs.readFileSync(path.join(dir,'przebieg.txt'),'utf8'))&&!/abcdef1234/.test(fs.readFileSync(path.join(dir,'przebieg.txt'),'utf8')));
@@ -45,4 +49,4 @@ site.listen(0,'127.0.0.1',async function(){const dir=path.join(out,what);fs.rmSy
   await bar.run(`document.querySelector('[data-do=full]').click()`);await sleep(1500);console.log('      '+windows('full'));
   }
  }catch(e){check('no error: '+e.stack,false)}
- check('still running',p.exitCode===null);p.kill();console.log(failed?failed+' FAILED':'ALL PASSED '+what);process.exit(failed?1:0)});
+ check('still running',p.exitCode===null);spawnSync('taskkill',['/PID',String(p.pid),'/T','/F']);console.log(failed?failed+' FAILED':'ALL PASSED '+what);process.exit(failed?1:0)});

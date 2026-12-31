@@ -1,0 +1,539 @@
+#include "autopilot.h"
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+
+static std::string lower(std::string s) { for (char& c : s) c = (char) std::tolower((unsigned char) c); return s; }
+static bool has(const std::string& s, const char* part) { return s.find(part) != std::string::npos; }
+
+static std::string letters(const std::string& name) {
+    std::string out;
+    for (unsigned char c : name) if (std::isalnum(c)) out += (char) std::tolower(c);
+    return out;
+}
+
+static const int FIELD_53 = 93;
+
+// What the game knows about a ship: clan, how it stands to ours, company, rank...
+bool Autopilot::isNpc(const Thing& t) { return t.kind == "Ship" && t.info.size() > 2 && t.info[2] == 0; }
+
+bool Autopilot::isMine(const Thing& t) { return t.kind.rfind("Mine", 0) == 0 || t.look.rfind("mine_", 0) == 0; }
+
+bool Autopilot::isEnemy(const Thing& t, const Thing& me) {
+    if (t.kind != "Ship" || t.info.size() < 3 || me.info.size() < 3 || t.info[2] == 0) return false;
+    const int ALLIED = 1, PEACE = 2, WAR = 3;
+    if (t.info[1] == WAR) return true;
+    return t.info[1] != ALLIED && t.info[1] != PEACE && t.info[2] != me.info[2];
+}
+
+void Autopilot::say(const std::string& text) {
+    if (text != status && tellsAll) note(text);
+    status = text;
+}
+
+void Autopilot::finish(const std::string& why) {
+    status = finished = why;
+    note(why);
+}
+
+double Autopilot::away(double x, double y) const { return std::hypot(x - me.x, y - me.y); }
+int Autopilot::company() const { return me.info.size() > 2 ? (int) me.info[2] : 0; }
+
+const Gate* Autopilot::nearestGate() const {
+    auto& gates = starMap::gates(map);
+    if (map == FIELD_53 && company() >= 1 && company() <= 3 && gates.size() == 3) return &gates[company() - 1]; // Each company has its own way out of 5-3
+    const Gate *nearest = nullptr, *back = nullptr; // One that also leads back is better, from 5-1 it's a long way around
+    for (auto& g : gates) {
+        if (!nearest || away(g.x, g.y) < away(nearest->x, nearest->y)) nearest = &g;
+        auto& there = starMap::gates(g.to);
+        if (std::any_of(there.begin(), there.end(), [&](const Gate& o) { return o.to == map; }) && (!back || away(g.x, g.y) < away(back->x, back->y))) back = &g;
+    }
+    return back ? back : nearest;
+}
+
+std::vector<Wall> Autopilot::mines(Spot to, bool exactly) const {
+    std::vector<Wall> out;
+    for (auto& t : world.things) if (isMine(t)) {
+        double half = 280, reach = std::max(std::fabs(t.x - to.x), std::fabs(t.y - to.y)); // They go off within about 200, and a click on the minimap is up to 60 off
+        if (exactly && reach < half + 20) half = reach - 20;
+        if (half >= 120) out.push_back({t.x - half, t.y - half, t.x + half, t.y + half});
+    }
+    return out;
+}
+
+bool Autopilot::nearMine(Spot from, Spot to, double distance) const {
+    double dx = to.x - from.x, dy = to.y - from.y, length = dx * dx + dy * dy;
+    return std::any_of(world.things.begin(), world.things.end(), [&](const Thing& t) {
+        if (!isMine(t)) return false;
+        double part = length > 0 ? std::clamp(((t.x - from.x) * dx + (t.y - from.y) * dy) / length, 0.0, 1.0) : 0;
+        return std::hypot(from.x + dx * part - t.x, from.y + dy * part - t.y) < distance;
+    });
+}
+
+void Autopilot::fly(double x, double y, bool exactly) {
+    // Standing for long though it should fly: something is in the way. Then a wider or a narrower way is tried.
+    if (away(stillAt.x, stillAt.y) > 120) { stillAt = {me.x, me.y}; stillSince = now; stuck = std::max(0, stuck - 1); }
+    bool stands = now - stillSince > 5000;
+    if (stands) { stuck++; stillSince = now; way.clear(); }
+
+    // Mines are only seen from near, so a way that was free may not be any more
+    auto around = mines({x, y}, exactly);
+    long long seenNow = 0;
+    for (auto& t : world.things) if (isMine(t)) seenNow += t.id * 31LL + 7;
+    if (seenNow != minesSeen) {
+        minesSeen = seenNow;
+        Spot at = {me.x, me.y};
+        for (Spot s : way) { if (!isClear(around, at, s, 0)) { way.clear(); break; } at = s; }
+    }
+
+    if (way.empty() || std::hypot(wayTo.x - x, wayTo.y - y) > 250 || now - wayFound > 20000) {
+        static const double DISTANCES[] = {260, 120, 420, 70};
+        way = findWay(world.walls, world.width, world.height, {me.x, me.y}, {x, y}, DISTANCES[stuck % 4], around);
+        if (way.empty()) way = {{x, y}};
+        wayTo = {x, y};
+        wayFound = now;
+        lastFlight = 0;
+    }
+    while (way.size() > 1 && (away(way[0].x, way[0].y) < 160 || (isClear(world.walls, {me.x, me.y}, way[1], 130) && isClear(around, {me.x, me.y}, way[1], 0)))) { way.erase(way.begin()); lastFlight = 0; }
+
+    Spot next = way[0];
+    bool onTheWay = std::hypot(me.goalX - next.x, me.goalY - next.y) < 300 && (me.goalX != 0 || me.goalY != 0);
+    if (now - lastFlight < (onTheWay ? 4000u : 500u)) return;
+    lastFlight = now;
+    ship.flyTo(world, next.x, next.y);
+}
+
+void Autopilot::tick() {
+    now = ship.now();
+    if (!finished.empty()) return;
+    if (!started) started = seen = now;
+    bool there = ship.read(world);
+
+    // The game asks whether a human is playing. That's for the human.
+    bool asks = std::any_of(world.things.begin(), world.things.end(), [](const Thing& t) {
+        std::string look = lower(t.look), kind = lower(t.kind);
+        return has(look, "bonus_box_red") || has(look, "poison_pusat_box_black") || has(look, "captcha") || has(kind, "captcha");
+    });
+    for (auto& w : world.windows) asks = asks || (w.second.open && has(lower(w.first), "captcha"));
+    if (asks) return finish("Gra pokazała captchę. Rozwiąż ją w zakładce Gra i kliknij Start.");
+
+    if (lost()) return;
+    const Thing* ours = there ? world.find(pilot) : nullptr;
+    if (!ours) {
+        if (now - seen > (map ? 120000u : 300000u)) return finish("Nie widzę statku. Mógł zostać zniszczony, sprawdź w zakładce Gra.");
+        if (now - seen > 4000) say(there ? "Czekam na statek" : "Czekam na mapę");
+        return;
+    }
+    me = *ours;
+    seen = now;
+    if (world.map != map) {
+        if (map) say("Jestem na " + starMap::name(world.map));
+        map = world.map;
+        arrived = now;
+        gate = nullptr;
+        atGate = roamSince = 0;
+        box = 0;
+        hidden.clear();
+        badGates.clear();
+        way.clear();
+        target = 0;
+        stuck = 0;
+        stillSince = now;
+        lastHealth = me.hp;
+        hurt = 0; // Whoever was shooting stayed there
+        hits.clear();
+        entered();
+    }
+    if (now - arrived < 1500) return; // Everything on the map comes a moment later
+    if (me.maxHp > 0 && me.hp <= 0) return finish("Statek został zniszczony. Napraw go w zakładce Gra i kliknij Start.");
+
+    follow();
+    for (int x = (int) (me.x / 1000) - 1; x <= (int) (me.x / 1000) + 1; x++) for (int y = (int) (me.y / 1000) - 1; y <= (int) (me.y / 1000) + 1; y++) squares[map].visited[{x, y}] = now;
+    bool holds = holdFire();
+    look();
+    bool away = danger();
+    if (covered()) return away ? uncover() : work();
+    if (away) return run();
+    if (holds) return;
+    if (defend()) return;
+    work();
+}
+
+bool Autopilot::lost() {
+    if (!world.open("lost_connection")) { lostSince = 0; return false; }
+    if (!lostSince) lostSince = now;
+    say("Gra straciła połączenie");
+    if (now - lostSince < 3000 || now - lastReconnect < 10000) return true;
+    reconnects.erase(std::remove_if(reconnects.begin(), reconnects.end(), [&](ULONGLONG t) { return now - t > 600000; }), reconnects.end());
+    if (reconnects.size() >= 5) { // Most likely another program is on the same account, and they'd throw each other out for ever
+        finish("Gra ciągle traci połączenie. Sprawdź, czy na tym koncie nie działa drugi klient albo bot.");
+        return true;
+    }
+    reconnects.push_back(now);
+    lastReconnect = now;
+    seen = now;
+    ship.reconnect();
+    return true;
+}
+
+// ---- Running away
+
+// Only when it's really been beaten, whoever did it. Others are around the palladium all the time, and going away each time somebody comes near or
+// shoots means there's more flying than collecting.
+bool Autopilot::danger() {
+    double part = me.maxHp > 0 ? me.hp / me.maxHp : 1;
+    if (me.hp < lastHealth - 1) {
+        hurt = now;
+        hits.push_back({now, lastHealth - me.hp});
+    }
+    lastHealth = me.hp;
+    hits.erase(std::remove_if(hits.begin(), hits.end(), [&](auto& h) { return now - h.first > 8000; }), hits.end());
+    double sum = 0, most = 0;
+    for (auto& h : hits) { sum += h.second; most = std::max(most, h.second); }
+    double losing = (sum - most) / 8; // Health a second. One blow, like from a mine, doesn't mean that it goes on.
+    // Whether it would still get to the gate, with something to spare
+    const Gate* out = nearestGate();
+    double toGate = out ? away(out->x, out->y) : 0;
+    bool late = out && me.hp < losing * (toGate / (me.speed > 100 ? me.speed : 400) * 1.5 + 8);
+    bool shot = std::any_of(world.things.begin(), world.things.end(), [&](const Thing& t) { return t.kind == "Ship" && t.id != pilot && t.attacks == pilot && t.info.size() > 2 && t.info[2] != 0; });
+    if (shot) shotByPlayer = now;
+    if (!running && (part < runBelow() || (late && part < runBelow() + 0.1))) {
+        running = true;
+        if (log) log("Uciekam, zostało " + std::to_string((int) (part * 100)) + "% życia");
+        beaten(target ? targetName : "");
+        target = box = 0;
+    } else if (running && part >= goOnAbove()) {
+        running = false;
+        if (log) log("Naprawiony, wracam");
+    }
+    return running;
+}
+
+void Autopilot::run() {
+    const Gate* nearest = nearestGate();
+    if (!nearest) return say("Uciekam, ale nie znam tu portalu");
+    if (away(nearest->x, nearest->y) > 200) {
+        say("Uciekam do portalu");
+        return fly(nearest->x, nearest->y, true);
+    }
+    // From 5-3 it's a long way back around, so it only jumps when it would be destroyed here: a player followed it, or there's hardly any health left
+    bool hit = hurt && now - hurt < 4000, player = shotByPlayer && now - shotByPlayer < 4000;
+    if (hit && (me.hp < me.maxHp * 0.25 || (player && me.hp < me.maxHp * runBelow()))) {
+        say("Uciekam przez portal");
+        return jump();
+    }
+    if (defend()) return;
+    say("Naprawiam się przy portalu"); // The ship repairs itself when nobody shoots
+}
+
+// ---- Fighting back
+
+bool Autopilot::attackKey(int on) {
+    World fresh; // What's selected may have changed since the last look
+    if (!ship.read(fresh) || fresh.selected != on) return false;
+    ship.key(VK_CONTROL);
+    return true;
+}
+
+// A click that went wrong could start an attack on another player, and that one shoots back. True while nothing on the map may be clicked because of it:
+// a quick second click is an attack again. The key would also start the attack again, and the game may say for a while that we still shoot. So once
+// more only when the other one really loses health.
+bool Autopilot::holdFire() {
+    const Thing* other = me.attacks && me.attacks != target ? world.find(me.attacks) : nullptr;
+    if (!other || (other->kind != "Ship" && other->kind != "Pet") || isNpc(*other)) { heldFrom = 0; return false; }
+    double health = other->hp + other->shield;
+    bool loses = heldFrom == other->id && health < heldHealth - 1 && now - lastHold > 500;
+    if (heldFrom != other->id || loses) {
+        heldFrom = other->id;
+        lastHold = now;
+        note("Przerywam ogień: to gracz");
+        attackKey(other->id);
+    }
+    heldHealth = health;
+    return now - lastHold < 1200;
+}
+
+// Another player got it first: the game says so, or somebody is shooting at it
+bool Autopilot::someoneElses(const Thing& npc) const {
+    return npc.taken || std::any_of(world.things.begin(), world.things.end(), [&](const Thing& t) { return t.id != pilot && t.attacks == npc.id && !isNpc(t); });
+}
+
+bool Autopilot::isToFight(const Thing& t) const {
+    auto s = slow.find(letters(t.name));
+    if (s != slow.end() && now < s->second && !isWanted(t.name)) return false;
+    return isNpc(t) && t.attacks == pilot && away(t.x, t.y) <= 900 && !isSpared(t.id) && !someoneElses(t) && !tooStrong(t.name);
+}
+
+void Autopilot::spare(int seconds, const std::string& why) {
+    if (tellsAll) note(targetName + ": " + why);
+    spared[target] = now + seconds * 1000ULL;
+    target = 0;
+}
+
+bool Autopilot::tooStrong(const std::string& name) const { // For one ship on its way
+    static const char* STRONG[] = {"battleray", "cubikon", "protegit", "emperor", "boss", "uber"};
+    std::string n = letters(name);
+    return std::any_of(std::begin(STRONG), std::end(STRONG), [&](const char* s) { return has(n, s); });
+}
+
+void Autopilot::aim(const Thing& npc) {
+    target = npc.id;
+    targetName.clear();
+    for (char c : npc.name) if (std::isalnum((unsigned char) c) || c == ' ' || (unsigned char) c >= 128) targetName += c;
+    targetName.erase(0, targetName.find_first_not_of(' '));
+    targetName.erase(targetName.find_last_not_of(' ') + 1);
+    targetSince = lastDamage = now;
+    lowest = 1;
+    lastSelect = lastShot = inRange = lastSeen = lastTurn = 0;
+    velocity = {0, 0};
+    lastValue = -1;
+    approach = 550;
+    dealt = 0;
+    firstHit = 0;
+    hitsDone = 0;
+    hitting = 0;
+    hunted = npc.attacks != pilot;
+    lastPlace = {npc.x, npc.y};
+    box = 0;
+}
+
+// Kills npcs that shoot at us, one after another, and the one it aims at. True while there's one.
+bool Autopilot::defend() {
+    const Thing* npc = target ? world.find(target) : nullptr;
+    if (target && !npc) { // It's gone when it's destroyed, but also when it gets too far away. A weak one doesn't live until its health is seen.
+        if (lowest < 0.4 || (lastShot && now - lastDamage < 5000 && away(lastPlace.x, lastPlace.y) < 700)) {
+            kills++;
+            if (tellsAll) note("Zniszczony " + targetName);
+            destroyed(targetName);
+        }
+        target = 0;
+    }
+    if (npc && away(npc->x, npc->y) > (hunted ? 2600 : 1500)) { target = 0; npc = nullptr; }
+    if (!npc) {
+        int attackers = 0;
+        for (auto& t : world.things) {
+            if (!isNpc(t) || t.attacks != pilot || away(t.x, t.y) > 900) continue;
+            attackers++;
+            if (!isToFight(t)) continue;
+            if (!npc || away(t.x, t.y) < away(npc->x, npc->y)) npc = &t;
+        }
+        if (!npc || (!defends() && !running) || (!worksHere() && !running && attackers > 3)) return false; // On the way a whole flock is left behind, not fought
+        aim(*npc);
+    }
+    fight();
+    return true;
+}
+
+void Autopilot::fight() {
+    const Thing* npc = world.find(target);
+    double passed = lastSeen ? (now - lastSeen) / 1000.0 : 0;
+    if (passed > 0.05) {
+        Spot v = {(npc->x - lastPlace.x) / passed, (npc->y - lastPlace.y) / passed};
+        if (std::hypot(v.x, v.y) < 1500) velocity = {velocity.x + (v.x - velocity.x) * 0.5, velocity.y + (v.y - velocity.y) * 0.5};
+    }
+    lastPlace = {npc->x, npc->y};
+    lastSeen = now;
+    say("Walczę: " + targetName);
+    if (someoneElses(*npc) && lowest >= 1) return spare(30, "zajął go inny gracz");
+    double distance = away(npc->x, npc->y);
+
+    if (world.selected != target) {
+        if (now - targetSince > 15000) return spare(20, "nie da się zaznaczyć");
+        if (distance < 800 && now - lastSelect > 500) {
+            Touch touched = ship.touch(world, target);
+            if (touched != FAR_AWAY) lastSelect = now; // The server needs a moment to answer
+            // Only what's drawn in the open can be clicked. On its way around it the npc comes there by itself, nearer is only for when it doesn't.
+            else if (distance < approach + 40 && now - targetSince > 3000) approach = std::max(420.0, approach - 10);
+            npc = world.find(target); // The touch looks at everything again
+            if (!npc || !world.find(pilot)) return;
+            me = *world.find(pilot);
+        }
+        return circle(*npc, std::min(approach, range));
+    }
+
+    bool hurt = false;
+    if (npc->maxHp + npc->maxShield > 0) { // Known a moment after it's selected
+        double value = npc->hp + npc->shield;
+        hurt = lastValue >= 0 && value < lastValue - 1;
+        if (hurt) {
+            dealt += lastValue - value;
+            hitsDone++;
+            if (!firstHit) firstHit = now;
+            else hitting += std::min((now - lastDamage) / 1000.0, 1.5); // Out of range it says nothing about the weapons
+        }
+        lastValue = value;
+        lowest = std::min(lowest, value / (npc->maxHp + npc->maxShield));
+        // One that only shoots at us isn't worth an hour. The first time it has to find out how strong the weapons are.
+        double shooting = firstHit ? (now - firstHit) / 1000.0 : 0;
+        double here = hitting >= 2 ? dealt / (hitting + hitting / (hitsDone - 1)) : 0;
+        if (here > 0) power = power > 0 ? power * 0.97 + here * 0.03 : here;
+        double strength = std::max(power, here);
+        if (!isWanted(npc->name) && strength > 0 && (value / strength > patience() || shooting > patience() * 3)) {
+            slow[letters(npc->name)] = now + 15 * 60000;
+            note(targetName + ": za mocny, szkoda czasu");
+            if (me.attacks == target && now - lastDamage < 1500) attackKey(target); // That stops it. When nothing is hurt it may have stopped already.
+            return spare(600, "trwałoby za długo");
+        }
+    }
+    if (hurt) lastDamage = now;
+    if (distance < 650 && !inRange) inRange = lastDamage = now;
+    // As far away as the weapons reach: a bit nearer when nothing is hurt, a bit further when it is also at the edge
+    if (hurt && distance > range - 20) range = std::min(630.0, range + 4);
+    if (me.attacks == target && now - lastDamage > 1800 && now - lastShot > 2000 && now - lastRange > 900 && distance > range - 60 && distance < range + 20 && range > 480) { range -= 25; lastRange = now; }
+
+    // The key also stops the attack, so only when the game says we don't shoot. It may keep saying we do after a break, then nothing is hurt.
+    bool broken = now - lastDamage > 3500 && now - lastShot > 3500 && distance < range + 20;
+    if (distance < 650 && ((me.attacks != target && now - lastShot > 1500) || broken)) {
+        if (attackKey(target)) lastShot = now;
+    }
+    if (now - lastDamage > (inRange ? 8000u : 15000u)) return spare(10, "nie traci życia"); // Then another one that shoots at us
+    if (!running && pickUpNear(*npc)) return;
+    circle(*npc, range);
+}
+
+bool Autopilot::canFly(Spot s) const {
+    if (s.x < 250 || s.y < 250 || s.x > world.width - 250 || s.y > world.height - 250) return false;
+    return !nearMine({me.x, me.y}, s, 230) && !nearMine(s, s, 280) && isClear(world.walls, {me.x, me.y}, s, 60);
+}
+
+// Always on the move along a circle: aims at a place that it would reach in about 0.6 seconds, a few times a second. From DarkBot (moveToAnSafePosition).
+void Autopilot::circle(const Thing& npc, double radius) {
+    if (now - lastTurn < 180) return;
+    lastTurn = now;
+    double distance = away(npc.x, npc.y), speed = me.speed > 100 ? me.speed : 400;
+    if (distance > radius + 700) return fly(npc.x, npc.y); // Still on its way there
+    Spot center = {npc.x + velocity.x * 0.4, npc.y + velocity.y * 0.4};
+    double angle = std::atan2(me.y - center.y, me.x - center.x);
+    double wide = radius + std::clamp(radius - distance, -radius / 2, radius / 2); // Too near: further out than the circle, and the other way around
+    auto at = [&](double a, double r) { return Spot{center.x + std::cos(a) * r, center.y + std::sin(a) * r}; };
+    Spot out = at(angle, wide);
+    double turn = std::max(speed * 0.625 + std::min(200.0, std::hypot(velocity.x, velocity.y)) * 0.625 - away(out.x, out.y), 0.0) / wide;
+    // The way around that leads away from the other npcs, and not into a wall
+    auto score = [&](Spot s) {
+        double sum = canFly(s) ? 0 : -1000;
+        for (auto& t : world.things) if (isNpc(t) && t.id != npc.id) sum -= std::max(0.0, radius - std::hypot(t.x - s.x, t.y - s.y));
+        return sum;
+    };
+    double forward = 0, back = 0;
+    for (int i = 1; i <= 5; i++) {
+        forward += score(at(angle + turn * i, wide));
+        back += score(at(angle - turn * i, wide));
+        if ((forward < 0) == (back < 0) && std::fabs(forward - back) <= 300) continue;
+        // Not to and fro: the other way only after a while, or when it can't go on
+        if (backwards != (back > forward) && (now - turnedAt > 2000 || !canFly(at(angle + turn * (backwards ? -1 : 1), wide)))) { backwards = back > forward; turnedAt = now; }
+        break;
+    }
+    double side = backwards ? -1 : 1, first = angle + turn * side;
+    Spot to = at(first, wide);
+    for (int i = 1; i <= 8 && !canFly(to); i++) to = at(first + 0.25 * ((i + 1) / 2) * (i % 2 ? side : -side), wide); // A bit further or less far around
+    if (!canFly(to)) return fly(out.x, out.y); // Something is in the way: around that
+    way = {to};
+    wayTo = {-10000, -10000}; // It's only for now, what comes after the fight finds its own way at once
+    lastFlight = 0;
+    ship.flyTo(world, to.x, to.y);
+}
+
+// ---- Between the maps
+
+void Autopilot::jump() {
+    if (now - lastKey < 3000) return;
+    lastKey = now;
+    ship.key('J');
+}
+
+void Autopilot::travel(int to) {
+    if (!gate || gateTo != to) {
+        gateTo = to;
+        gate = map == FIELD_53 ? nearestGate() : nullptr;
+        if (!gate || std::find(badGates.begin(), badGates.end(), gate) != badGates.end()) gate = starMap::next(map, me.x, me.y, to, company(), badGates);
+        atGate = 0;
+        if (!gate) return finish(badGates.empty() ? "Nie znam drogi z mapy " + starMap::name(map) + " na " + starMap::name(to) + "." : "Portale na mapie " + starMap::name(map) + " nie działają.");
+    }
+    say("Lecę na " + starMap::name(to) + ", teraz portal na " + starMap::name(gate->to));
+    if (away(gate->x, gate->y) > 200) return fly(gate->x, gate->y, true);
+    if (!atGate) atGate = now;
+    if (now - atGate > 15000) { // The other company's gate, for example
+        badGates.push_back(gate);
+        gate = nullptr;
+        return;
+    }
+    jump();
+}
+
+// ---- Collecting
+
+void Autopilot::follow() { // What it went for is gone. Taken by us if we were there.
+    if (!box || world.find(box)) return;
+    if (boxClicked && away(boxAt.x, boxAt.y) < 500) {
+        squares[map].finds[{(int) (boxAt.x / 1000), (int) (boxAt.y / 1000)}]++;
+        taken();
+    }
+    box = 0;
+}
+
+bool Autopilot::take(const std::function<bool(const Thing&)>& wanted, const Thing* around) {
+    const Thing* it = box ? world.find(box) : nullptr;
+    auto close = [&](const Thing& o) { return !around || std::hypot(o.x - around->x, o.y - around->y) < 560; }; // So the weapons still reach
+    if (it && (!close(*it) || !wanted(*it))) { it = nullptr; box = 0; }
+    const double TOO_NEAR = 300; // To a mine, there's enough of others
+    bool dangerous = it && nearMine(boxAt, boxAt, TOO_NEAR), late = it && now - boxSince > 25000; // Can't be reached or taken
+    if (dangerous || late) {
+        ignored[box] = now + 60000;
+        box = 0;
+        it = nullptr;
+        if (late) cantTake();
+    }
+    if (!it) {
+        bool waits = false;
+        for (auto& o : world.things) {
+            if (!wanted(o) || !close(o)) continue;
+            auto i = ignored.find(o.id);
+            if ((i != ignored.end() && now < i->second) || nearMine({o.x, o.y}, {o.x, o.y}, TOO_NEAR)) continue;
+            auto h = hidden.find(o.id);
+            if (h != hidden.end() && now < h->second.first) { waits = true; continue; }
+            if (!it || away(o.x, o.y) < away(it->x, it->y)) it = &o;
+        }
+        if (!it) return waits && !around; // It stays there for that moment
+        box = it->id;
+        boxAt = {it->x, it->y};
+        boxSince = now;
+        boxClicked = 0;
+    }
+    if (boxClicked && now - boxClicked < 1800) return true; // Flies there by itself and takes it
+    // After the click it flies there straight, so first to where no mine is between
+    if (nearMine({me.x, me.y}, boxAt, 230)) return fly(boxAt.x, boxAt.y, true), true;
+    switch (ship.touch(world, box)) {
+        case CLICKED: boxClicked = now; break;
+        case FAR_AWAY: fly(boxAt.x, boxAt.y, true); break;
+        case COVERED: { // By a ship passing by, or by something that lies on it. Another one first, then this one again.
+            auto& c = hidden[box];
+            c.first = now + 1500;
+            if (++c.second > 8) ignored[box] = now + 20000;
+            box = 0;
+            break;
+        }
+    }
+    return true;
+}
+
+// ---- Looking around
+
+void Autopilot::roam(const Wall& area) {
+    auto& seen = squares[map];
+    auto inside = [&](Spot s) { return s.x >= area.left - 1 && s.x <= area.right + 1 && s.y >= area.top - 1 && s.y <= area.bottom + 1; };
+    if (roamSince && inside(roamTo) && away(roamTo.x, roamTo.y) > 300 && now - roamSince < 40000 && !nearMine(roamTo, roamTo, 420)) return fly(roamTo.x, roamTo.y);
+    // Where it wasn't for the longest time, rather near, and rather where there was something before
+    double best = -1;
+    for (int x = (int) (area.left / 1000); x <= (int) (area.right / 1000); x++)
+        for (int y = (int) (area.top / 1000); y <= (int) (area.bottom / 1000); y++) {
+            Spot s = {std::clamp(x * 1000.0 + 500, area.left, area.right), std::clamp(y * 1000.0 + 500, area.top, area.bottom)};
+            if (nearMine(s, s, 420)) continue;
+            auto v = seen.visited.find({x, y});
+            double age = v == seen.visited.end() ? 300 : std::min(300.0, (now - v->second) / 1000.0);
+            auto f = seen.finds.find({x, y});
+            double value = age * (1 + std::min(f == seen.finds.end() ? 0 : f->second, 5) * 0.4) / (away(s.x, s.y) + 2500);
+            if (value > best) { best = value; roamTo = s; }
+        }
+    roamSince = now;
+    fly(roamTo.x, roamTo.y);
+}

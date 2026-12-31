@@ -53,7 +53,7 @@ int wmain(int, wchar_t** a) {
         last = t;
         if ((b0.QuadPart - a0.QuadPart) > 2 * f0.QuadPart) { printf("clock: %lld readings in 2 s, at most %d ms off, %d times back, steps spread %.2f ms (0.29 is fully random)\n", k, worst, back, std::sqrt(spread / steps - sum / steps * sum / steps)); break; }
     }
-    bool ok = known && least > 235 && fewest > 25 && worst <= 2 && !back && std::sqrt(spread / steps - sum / steps * sum / steps) > 0.2;
+    bool ok = known && least > 235 && fewest > 25 && worst <= 4 /* other programs can stop it between two readings */ && !back && std::sqrt(spread / steps - sum / steps * sum / steps) > 0.2;
     printf(ok ? "busy: ALL PASSED\n" : "busy: FAILED\n");
     fflush(stdout); _exit(!ok);
 }

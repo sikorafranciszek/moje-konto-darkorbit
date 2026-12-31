@@ -1,12 +1,16 @@
-# Moje konto DarkOrbit
+<img src="icon/mydo.svg" width="96" alt="">
 
-Nieoficjalny klient DarkOrbit na Windows. W jednym oknie masz:
+# MYDO
+
+Nieoficjalny klient DarkOrbit na Windows, dawniej „Moje konto DarkOrbit”. W jednym oknie masz:
 
 - **grę**, z wyborem od 60 do 240 klatek na sekundę,
 - **strony konta**: hangar, sklep, Skylab, aukcje, bramki i resztę,
-- **licytowanie za kredyty**, które przebija stawki tuż przed końcem aukcji, do Twojego limitu.
+- **licytowanie za kredyty**, które przebija stawki tuż przed końcem aukcji, do Twojego limitu,
+- **statystyki**: ile kredytów i uridium zarabiasz na godzinę,
+- **tryb palladium**: bot, który zbiera palladium na 5-3 i sprzedaje je na 5-2, także w tle.
 
-Projekt nie jest powiązany z Bigpointem. **Automatyczne licytowanie i zmieniony klient mogą łamać regulamin gry. Używasz go na własne ryzyko, włącznie z utratą konta.**
+Projekt nie jest powiązany z Bigpointem. **Bot, automatyczne licytowanie i zmieniony klient łamią lub mogą łamać regulamin gry. Używasz go na własne ryzyko, włącznie z utratą konta.**
 
 ## Czego potrzebujesz
 
@@ -16,20 +20,50 @@ Projekt nie jest powiązany z Bigpointem. **Automatyczne licytowanie i zmieniony
 ## Jak uruchomić
 
 1. Pobierz plik `.zip` z [najnowszego wydania](../../releases/latest) i rozpakuj go do osobnego folderu.
-2. Uruchom `Moje konto DarkOrbit.exe`. Program nie jest podpisany, więc Windows może ostrzec przed nieznanym wydawcą.
+2. Uruchom `MYDO.exe`. Program nie jest podpisany, więc Windows może ostrzec przed nieznanym wydawcą.
 3. Wpisz serwer, np. `gbl6`, i wklej SID, czyli ciasteczko `dosid` ze strony gry na adresie z tym serwerem.
 
-**SID daje dostęp do Twojego konta. Nikomu go nie podawaj.** Program wysyła go tylko do serwera gry i nie zapisuje na dysku. Nowe logowanie unieważnia stary SID.
+**SID daje dostęp do Twojego konta. Nikomu go nie podawaj.** Program wysyła go tylko do serwera gry. Zapisuje go tylko wtedy, gdy zaznaczysz **Zapamiętaj mnie na tym komputerze**. Jest wtedy zaszyfrowany przez Windows dla Twojego konta w systemie, a **Zmień konto** go usuwa. Nowe logowanie unieważnia stary SID, więc czasem trzeba wkleić świeży.
+
+## Aktualizacje
+
+Przy starcie program sprawdza na GitHubie, czy jest nowsza wersja. Jeśli tak, sam się podmienia i uruchamia ponownie, a ustawienia zostają. Gdy nowa wersja wyjdzie w trakcie gry albo licytowania, na pasku pojawi się tylko przycisk **Aktualizuj**.
+
+Program przyjmuje wyłącznie wersje podpisane kluczem tego projektu. Wersje 1.0.0 i 1.0.1 nie umieją się aktualizować, więc nowszą trzeba raz pobrać ręcznie.
 
 ## Gra
 
 - Uruchomienie gry rozłącza bota i każdy inny klient na tym samym koncie.
 - F11 włącza i wyłącza pełny ekran.
+- Gdy gra chce otworzyć stronę konta, na przykład hangar, na pasku pojawia się na chwilę przycisk **Otwórz**. Gra zostaje na ekranie.
 - Liczbę klatek zmienisz na górnym pasku, także w trakcie lotu.
 
 Liczba klatek zależy głównie od szybkości jednego rdzenia procesora. Na Ryzenie 7 5700G i RTX 4060 Ti było ok. 270 klatek w spokojnym miejscu i ok. 120–160 w walce lub w tłoku. Co kilka sekund obraz może stanąć na ok. 0,1 s, bo gra sprząta pamięć.
 
 Przyspieszenie działa tylko z jedną wersją pliku Flasha. Przy innej gra powinna działać bez zmian, z 60 klatkami.
+
+## Palladium
+
+Zakładka **Palladium** zamienia program w bota z minimapą. Po kliknięciu **Start** statek leci na 5-3, zbiera palladium, a z pełną ładownią leci sprzedać je w rafinerii na 5-2 i wraca. Z 5-3 na 5-2 leci przez 4-4, mapę x-5, 4-5 i 5-1.
+
+- Szuka w mgle na dole 5-3, bo tam odradza się palladium. **Zaznacz obszar na 5-3** pozwala wybrać myszką inne miejsce.
+- Zabija moby, które do niego strzelają, krążąc na końcu zasięgu lasera, i zbiera przy tym rudę obok. Nie rusza spokojnych mobów, cudzych, tych najsilniejszych, jak Battleray, ani takich, których niszczenie trwałoby zbyt długo. Strzela tą amunicją, którą masz wybraną, a atak musi być pod klawiszem Ctrl.
+- Do portalu ucieka dopiero, gdy życie spadnie poniżej ustawionego progu, i tam się naprawia. Przez portal skacze tylko, gdy nadal go biją i grozi mu zniszczenie.
+- Omija miny, które widać na mapie, i nie zbiera rudy leżącej tuż przy nich.
+- Minimapa w grze musi być otwarta.
+- **Do traya** chowa program do ikon przy zegarze. Bot działa dalej, a o zatrzymaniu powie powiadomienie.
+- W zakładce **Gra** można oglądać, jak bot leci. Twoja mysz i klawiatura są wtedy w grze wyłączone, żeby mu nie przeszkadzać. **Wyłącz bota** oddaje Ci sterowanie.
+- Omija ściany, które gra podaje na mapie, na przykład labirynt na 5-1.
+- Zatrzymuje się sam przy captchy, po zniszczeniu statku i przy ciągłym zrywaniu połączenia. Captchy nie rozwiązuje.
+- Skok przez portal musi być pod klawiszem J, a sprzedaż działa przy zwykłym układzie okna handlu.
+
+## Wygląd
+
+Ekrany programu są w folderze `ui`: `bar.html` (ramka okna, pasek i logowanie), `panel.html` (gra, palladium, licytacje, statystyki) i to, co mają wspólne. `build.bat` wkłada je do programu. Planetę i mgławicę rysuje karta graficzna (`space.js`), a tylko na ekranie logowania i startu gry.
+
+## Statystyki
+
+Zakładka **Statystyki** pokazuje zarobione i wydane kredyty, uridium, doświadczenie i honor, a także zarobek na godzinę: średni i z ostatnich 10 minut. Zarobek kredytów i uridium widać też na belce okna. Liczy się tylko czas z włączoną grą w tym programie. Po zmianach w grze odczyt może przestać działać do następnej aktualizacji.
 
 ## Licytowanie
 
@@ -38,6 +72,10 @@ Przyspieszenie działa tylko z jedną wersją pliku Flasha. Przy innej gra powin
 Ceny skaczą zwykle w ostatnich sekundach. Program nigdy nie da więcej, niż wpiszesz, ale wygranej nie gwarantuje. Gdy gra poprosi o captchę, zatrzyma się i poczeka na Ciebie.
 
 Obok programu powstają pliki `przebieg.txt`, `klatki.txt` i `ustawienia-licytacji.json`. Nie ma w nich SID-u.
+
+## Gdy antywirus blokuje program
+
+Program nie ma płatnego podpisu i sam się aktualizuje, więc antywirus może go czasem pomylić ze szkodliwym. Najpierw sprawdź, czy plik pochodzi z [wydań tego projektu](../../releases). Jeśli tak, przywróć go w **Zabezpieczenia Windows → Ochrona przed wirusami i zagrożeniami → Historia ochrony**. Wykluczenie dodaj tylko wtedy, gdy blokada wraca, i tylko dla folderu tego programu, bo niczego w nim Windows już nie sprawdzi.
 
 ## Co program zmienia we Flashu
 
@@ -59,3 +97,5 @@ powershell -ExecutionPolicy Bypass -File get_sdk.ps1
 ```
 
 Program powstanie w folderze `out`. Testy uruchomisz w Git Bash przez `tests/run.sh`, potrzebny jest do nich Node 22 i plik Flasha od DarkBota. Nie używają żadnego konta.
+
+Wydania składa `tools/release.ps1`. Aktualizacje podpisuje klucz, którego nie ma w repozytorium. We własnej wersji programu zrób swój przez `tools/new_key.ps1` i zmień adres oraz `KEY` w `src/update.cpp`.

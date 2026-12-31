@@ -12,11 +12,18 @@
 #include "flash_host.h"
 #include "game_page.h"
 #include "auctions.h"
+#include "bot.h"
+#include "earnings.h"
 #include "frame_rate.h"
 #include "game_call.h"
-#include "panel.h"
-#include "ui.h"
+#include "page_script.h"
+#include "remember.h"
+#include "update.h"
+#include "version.h"
 #include <algorithm>
+#include <share.h>
+#include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <map>
 #include <memory>
@@ -37,19 +44,29 @@ static UINT testWait = 900; // Before the made-up login, 4th argument
 static int testPort;        // Where --test-flash gets the file from, 5th argument
 static std::wstring testUrl, testMode; // For development: --test <address>, --test-auctions <address>, --test-game <movie>
 
-enum View { PAGES, AUCTIONS, GAME };
+enum View { PAGES, AUCTIONS, STATS, GAME, BOT };
 static View shown = PAGES;
-static const UINT TO_PANEL = WM_APP + 1, GAME_READY = WM_APP + 2, OPEN_PAGE = WM_APP + 3, FLASH_GOT = WM_APP + 4;
+static const UINT TO_PANEL = WM_APP + 1, GAME_READY = WM_APP + 2, OPEN_PAGE = WM_APP + 3, FLASH_GOT = WM_APP + 4, EARNED = WM_APP + 5, UPDATE = WM_APP + 6, BOT_TOLD = WM_APP + 7, BOT_ENDED = WM_APP + 8, TRAY = WM_APP + 9;
 static int account; // Goes up on login and logout, so late answers for another session are dropped
 
 static HWND gameWindow;
 static std::unique_ptr<FlashHost> game;
 static bool gameStarting, fullScreen, gettingFlash;
+static int pilotId;
+static std::unique_ptr<Bot> bot; // From when its tab is opened until the user takes over the ship in the tab with the game
+static bool botWaits;            // Starts as soon as the game does
+static bool inTray;
 static int frames = 240; // A second, in the game. 0 when this Flash can't do more than 60.
 
 static std::shared_ptr<auctions::Client> auctionClient;
 static std::shared_ptr<auctions::Signal> auctionStop;
 static bool auctionBusy, bidding, biddingDry, auctionsSeen;
+
+static Earnings earnings;
+static std::shared_ptr<std::atomic<bool>> earningsStop;
+
+static bool updateChecked, justUpdated, keepLogin, usingKept; // Whether to keep the login that's just tried, and whether it's the kept one
+static std::unique_ptr<update::Release> newVersion;           // Downloaded, waits for a good moment
 
 struct FlashBox { HWND window; std::unique_ptr<FlashHost> flash; };
 static std::map<std::wstring, FlashBox> flashes;
@@ -116,7 +133,11 @@ static void closeFlash(const std::wstring& id = L"") {
     }
 }
 
-static int barHeight() { return loggedIn && !(fullScreen && shown == GAME) ? MulDiv(48, GetDpiForWindow(window), 96) : 0; }
+static bool botFlies() { return bot && bot->running(); }
+
+// The bar, and under it the links to the pages, or in the game what the bot does and the button that stops it
+static int barHeight(View view) { return loggedIn && !(fullScreen && view == GAME) ? MulDiv(view == PAGES ? 98 : view == GAME && botFlies() ? 100 : 56, GetDpiForWindow(window), 96) : 0; }
+static int barHeight() { return barHeight(shown); }
 
 static void layout() {
     if (IsIconic(window)) return; // It has no size then. Comes back here when it's shown again.
@@ -127,12 +148,14 @@ static void layout() {
     below.top = barHeight();
     if (barHost) { barHost->put_Bounds(top); barHost->put_IsVisible(top.bottom > 0); }
     if (pageHost) { pageHost->put_Bounds(below); pageHost->put_IsVisible(loggedIn && shown == PAGES); }
-    if (panelHost) { panelHost->put_Bounds(below); panelHost->put_IsVisible(loggedIn && (shown == AUCTIONS || (shown == GAME && !game))); }
+    if (panelHost) { panelHost->put_Bounds(below); panelHost->put_IsVisible(loggedIn && (shown == AUCTIONS || shown == STATS || shown == BOT || (shown == GAME && !game))); }
     for (auto& [id, box] : flashes) ShowWindow(box.window, shown == PAGES ? SW_SHOWNA : SW_HIDE);
     if (gameWindow) { // On other tabs it's kept outside of the window instead of hidden, as the game goes on
         RECT before;
         GetClientRect(gameWindow, &before);
-        int w = below.right, height = std::max(1L, below.bottom - below.top);
+        // The same size on all the tabs: with another one the game moves its windows, and the bot has to look for the minimap again
+        int w = below.right, height = std::max(1, (int) below.bottom - barHeight(GAME));
+        if (shown != GAME) { w = std::max(w, 1100); height = std::max(height, 700); } // The bot needs to see something around the ship
         SetWindowPos(gameWindow, HWND_TOP, shown == GAME ? 0 : -w - 100, below.top, w, height, SWP_NOACTIVATE);
         if (game && (before.right != w || before.bottom != height)) game->resize();
     }
@@ -155,7 +178,9 @@ static void straightenPages() {
 }
 
 static void tellStates() {
-    tellBar(std::wstring(L"view|") + (shown == PAGES ? L"pages" : shown == AUCTIONS ? L"auctions" : L"game"));
+    tellBar(std::wstring(L"view|") + (shown == PAGES ? L"pages" : shown == AUCTIONS ? L"auctions" : shown == STATS ? L"stats" : shown == BOT ? L"bot" : L"game"));
+    tellBar(bot && bot->running() ? L"bot|1" : L"bot|0");
+    tellBar(newVersion ? L"update|" + wide(newVersion->version) : L"update|");
     tellBar(game ? L"game|1" : L"game|0");
     tellBar(L"fps|" + std::to_wstring(frames));
     tellBar(!bidding ? L"bid|0" : biddingDry ? L"bid|1" : L"bid|2");
@@ -182,17 +207,43 @@ static void setFullScreen(bool on) {
 
 static void loadAuctions();
 
+// Nobody looks at the game while the bot flies, and it doesn't need more
+static void setRate() { if (frames) frameRate::choose(bot && (shown != GAME || inTray) ? 60 : frames); }
+
+static void watchMap() { // The bot also draws the map while it stands
+    HWND flash = game && gameWindow ? GetWindow(gameWindow, GW_CHILD) : nullptr;
+    if (bot || !flash || pilotId <= 0) return;
+    bot = std::make_unique<Bot>(flash, pilotId,
+            [account = account](BotNews news) { PostMessageW(window, BOT_TOLD, account, (LPARAM) new BotNews(std::move(news))); },
+            [account = account](std::string why) { PostMessageW(window, BOT_ENDED, account, (LPARAM) new std::string(std::move(why))); });
+}
+
+static void tellView() { // Also when the page is ready, it may come up after its tab was opened
+    if (shown != PAGES) tellPanel(std::wstring(L"{\"t\":\"view\",\"name\":\"") + (shown == GAME ? L"game" : shown == STATS ? L"stats" : shown == BOT ? L"bot" : L"auctions") + L"\"}");
+}
+
 static void show(View view) {
+    if (view == GAME && !botFlies()) bot.reset(); // Otherwise the user watches it
+    if (view == BOT) watchMap();
     shown = view;
+    setRate();
     if (view != GAME) setFullScreen(false);
-    tellPanel(view == GAME ? L"{\"t\":\"view\",\"name\":\"game\"}" : L"{\"t\":\"view\",\"name\":\"auctions\"}");
+    tellView();
     layout();
     tellStates();
     if (view == AUCTIONS && !auctionsSeen) { auctionsSeen = true; loadAuctions(); }
     if (view == GAME && gameWindow) SetFocus(GetWindow(gameWindow, GW_CHILD));
 }
 
+static void stopEarnings() {
+    if (earningsStop) *earningsStop = true;
+    earningsStop.reset();
+}
+
 static void closeGame() {
+    stopEarnings();
+    bot.reset();
+    pilotId = 0;
     gameStarting = false;
     frameRate::follow(nullptr);
     if (game) { game->close(); game.reset(); }
@@ -214,12 +265,13 @@ static void setLogin(bool in, const std::wstring& text) {
         session.clear();
     } else auctionClient = std::make_shared<auctions::Client>(testMode == L"--test-auctions" ? narrow(testUrl) : "https://" + narrow(server) + ".darkorbit.com", session);
     auctionBusy = bidding = auctionsSeen = false;
+    earnings.reset();
     tellPanel(L"{\"t\":\"reset\"}");
     tellPanel(L"{\"t\":\"state\",\"busy\":false,\"running\":false,\"dry\":false}");
     tellPanel(L"{\"t\":\"game\",\"text\":\"\"}");
     tellStates();
     tellBar((in ? L"in|" : L"out|") + text);
-    SetWindowTextW(window, in ? (L"Moje konto - " + server).c_str() : L"Moje konto DarkOrbit");
+    SetWindowTextW(window, in ? (L"MYDO - " + server).c_str() : L"MYDO");
     layout();
 }
 
@@ -320,12 +372,22 @@ static std::wstring answerGame(const std::wstring& request) {
 
 static void gameFailed(const std::string& why) {
     closeGame();
+    if (botWaits) tellPanel(L"{\"t\":\"botEnd\",\"text\":" + quoted(why) + L"}");
+    botWaits = false;
     tellPanel(L"{\"t\":\"game\",\"text\":" + quoted(why) + L"}");
     layout();
     tellStates();
 }
 
+// While the bot flies the game only listens to it, the user's own mouse and keys would get in its way. The bot's come as messages of this program.
+static bool fromUser() {
+    INPUT_MESSAGE_SOURCE from = {};
+    return GetCurrentInputMessageSource(&from) && from.originId != IMO_UNAVAILABLE;
+}
+
 static void handle(MSG& msg) {
+    bool input = (msg.message >= WM_MOUSEFIRST && msg.message <= WM_MOUSELAST) || (msg.message >= WM_KEYFIRST && msg.message <= WM_KEYLAST && msg.wParam != VK_F11);
+    if (input && botFlies() && gameWindow && IsChild(gameWindow, msg.hwnd) && fromUser()) return;
     if (msg.message == WM_KEYDOWN && msg.wParam == VK_F11 && shown == GAME && game) {
         if (!(msg.lParam & 1 << 30)) setFullScreen(!fullScreen);
         return;
@@ -335,6 +397,186 @@ static void handle(MSG& msg) {
     if (taken) return;
     TranslateMessage(&msg);
     DispatchMessageW(&msg);
+}
+
+static std::wstring grouped(double v) {
+    std::wstring s = std::to_wstring((long long) std::llround(std::fabs(v)));
+    for (int i = (int) s.size() - 3; i > 0; i -= 3) s.insert(i, L".");
+    return (v < 0 ? L"-" : L"") + s;
+}
+
+static std::wstring anHour(double v) { // 1.234 or 1,25 mln
+    if (v < 0) return L"liczę...";
+    if (v < 1e6) return grouped(v) + L"/h";
+    wchar_t t[40];
+    swprintf_s(t, L"%.2f mln/h", v / 1e6);
+    std::wstring s = t;
+    std::replace(s.begin(), s.end(), L'.', L',');
+    return s;
+}
+
+static void showEarnings(bool on) {
+    std::wstring rows;
+    for (int i = 0; i < Belongings::COUNT; i++) {
+        auto r = earnings.row(i);
+        wchar_t t[200];
+        swprintf_s(t, L"%s[%.0f,%.0f,%.0f,%.0f,%.0f]", i ? L"," : L"", r.has, r.earned, r.spent, r.perHour, r.perHourLately);
+        rows += t;
+    }
+    tellPanel(L"{\"t\":\"stats\",\"on\":" + std::wstring(on ? L"true" : L"false") + L",\"seconds\":" + std::to_wstring((long long) earnings.time()) + L",\"rows\":[" + rows + L"]}");
+    std::wstring title = L"MYDO - " + server;
+    if (on) title += L"     kredyty " + anHour(earnings.row(0).perHour) + L"     uridium " + anHour(earnings.row(1).perHour);
+    wchar_t now[300] = L"";
+    GetWindowTextW(window, now, 300);
+    if (title != now) SetWindowTextW(window, title.c_str());
+}
+
+// Reads what the pilot has once a second. Looking for it goes through the whole memory, so only until it's found, and with a low priority.
+static void watchEarnings(int pilot) {
+    stopEarnings();
+    auto stop = earningsStop = std::make_shared<std::atomic<bool>>(false);
+    std::thread([stop, pilot, account = account] {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+        BelongingsReader reader(pilot);
+        Belongings b;
+        for (int wait = 8000, missed = 0; !*stop; Sleep(wait)) {
+            bool ok = reader.read(b) || (reader.find() && reader.read(b));
+            missed = ok ? 0 : missed + 1;
+            wait = ok ? 1000 : missed < 8 ? 8000 : 60000; // The game takes a while to start
+            if (ok && !*stop) PostMessageW(window, EARNED, account, (LPARAM) new Belongings(b));
+        }
+    }).detach();
+}
+
+// ---- The bot
+
+static const wchar_t* BOT_FILE = L"palladium.txt"; // It could only do that at first
+
+static BotSettings& botSettings() { // Read once, then the ones in memory count
+    static BotSettings settings = [] {
+        char text[200] = "";
+        FILE* f = _wfsopen(besideProgram(BOT_FILE).c_str(), L"r", _SH_DENYNO);
+        if (f) { if (!fgets(text, sizeof text, f)) text[0] = 0; fclose(f); }
+        return readBotSettings(text);
+    }();
+    return settings;
+}
+
+static void saveBot(const BotSettings& settings) {
+    botSettings() = settings;
+    // Also while another program reads it, like an antivirus
+    for (int tries = 0; tries < 5; tries++) {
+        FILE* f = _wfsopen(besideProgram(BOT_FILE).c_str(), L"w", _SH_DENYNO);
+        if (f) { fprintf(f, "%s\n", write(settings).c_str()); fclose(f); break; }
+        Sleep(20);
+    }
+    if (bot) bot->change(settings);
+}
+
+static void tellBot() {
+    BotSettings settings = botSettings();
+    tellPanel(L"{\"t\":\"botSet\",\"text\":" + quoted(write(settings)) + L"}");
+    tellBar(settings.extra ? L"extra|1" : L"extra|0");
+}
+
+static void startBot() {
+    watchMap();
+    if (!bot) return tellPanel(L"{\"t\":\"botEnd\",\"text\":" + quoted("Nie znam numeru pilota. Wyłącz grę i uruchom ją jeszcze raz.") + L"}");
+    if (!bot->running()) bot->start(botSettings());
+    setRate();
+    layout();
+    tellStates();
+}
+
+static void stopBot() {
+    botWaits = false;
+    if (bot) bot->stop();
+    if (shown == GAME) bot.reset();
+    setRate();
+    layout();
+    tellStates();
+}
+
+// ---- Next to the clock
+
+static NOTIFYICONDATAW trayIcon() {
+    NOTIFYICONDATAW n = {sizeof n};
+    n.hWnd = window;
+    n.uID = 1;
+    n.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+    n.uCallbackMessage = TRAY;
+    n.hIcon = (HICON) LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED);
+    wcscpy_s(n.szTip, L"MYDO");
+    return n;
+}
+
+static void toTray() {
+    if (inTray) return;
+    NOTIFYICONDATAW n = trayIcon();
+    if (!Shell_NotifyIconW(NIM_ADD, &n)) return; // Without the icon there would be no way back
+    inTray = true;
+    setFullScreen(false);
+    setRate();
+    ShowWindow(window, SW_HIDE);
+    for (auto& host : {barHost, pageHost, panelHost}) if (host) host->put_IsVisible(FALSE); // Draws nothing then
+}
+
+static void fromTray() {
+    if (!inTray) return;
+    NOTIFYICONDATAW n = trayIcon();
+    Shell_NotifyIconW(NIM_DELETE, &n);
+    inTray = false;
+    setRate();
+    ShowWindow(window, SW_SHOW);
+    if (IsIconic(window)) ShowWindow(window, SW_RESTORE);
+    SetForegroundWindow(window);
+    layout();
+}
+
+static void trayTip(const std::wstring& text) {
+    static std::wstring last;
+    if (!inTray || text == last) return;
+    last = text;
+    NOTIFYICONDATAW n = trayIcon();
+    wcsncpy_s(n.szTip, text.c_str(), _TRUNCATE);
+    Shell_NotifyIconW(NIM_MODIFY, &n);
+}
+
+// Something the user should know about, also when the program can't be seen
+static void notify(const std::wstring& text) {
+    if (!inTray) {
+        MessageBeep(MB_ICONWARNING);
+        FLASHWINFO f = {sizeof f, window, FLASHW_ALL | FLASHW_TIMERNOFG, 0, 0};
+        FlashWindowEx(&f);
+        return;
+    }
+    NOTIFYICONDATAW n = trayIcon();
+    n.uFlags |= NIF_INFO;
+    n.dwInfoFlags = NIIF_WARNING;
+    wcscpy_s(n.szInfoTitle, L"MYDO: bot się zatrzymał");
+    wcsncpy_s(n.szInfo, text.c_str(), _TRUNCATE);
+    Shell_NotifyIconW(NIM_MODIFY, &n);
+}
+
+static void trayMenu() {
+    HMENU menu = CreatePopupMenu();
+    AppendMenuW(menu, MF_STRING, 1, L"Pokaż MYDO");
+    AppendMenuW(menu, MF_STRING | (loggedIn ? 0 : MF_GRAYED), 2, bot && bot->running() ? L"Zatrzymaj bota" : botSettings().missions ? L"Rób misje" : L"Zbieraj palladium");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, 3, L"Zakończ");
+    SetMenuDefaultItem(menu, 1, FALSE);
+    POINT at;
+    GetCursorPos(&at);
+    SetForegroundWindow(window); // Otherwise the menu stays when something else is clicked
+    int chosen = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, at.x, at.y, 0, window, nullptr);
+    DestroyMenu(menu);
+    if (chosen == 1) fromTray();
+    if (chosen == 2) {
+        if (botFlies()) stopBot();
+        else if (game) { if (shown == GAME) show(BOT); startBot(); }
+        else { fromTray(); show(BOT); }
+    }
+    if (chosen == 3) { fromTray(); PostMessageW(window, WM_CLOSE, 0, 0); }
 }
 
 static void startGame(const GameStart& start) {
@@ -347,9 +589,12 @@ static void startGame(const GameStart& start) {
         frameRate::watch(GetWindow(gameWindow, GW_CHILD), handle);
         game->onCall = answerGame;
         game->load(wide(start.movie), wide(start.base), wide(start.flashVars));
+        pilotId = start.userId;
+        if (start.userId > 0) watchEarnings(start.userId);
     } catch (const std::exception& e) { return gameFailed(e.what()); }
     tellPanel(L"{\"t\":\"game\",\"text\":\"\"}");
     show(shown);
+    if (botWaits) { botWaits = false; startBot(); }
 }
 
 struct GameAnswer { GameStart start; std::string error; };
@@ -418,7 +663,7 @@ static void dontSlowDown() {
 static void chooseFrames(int n) {
     if (!frames || !goodFrames(n)) return;
     frames = n;
-    frameRate::choose(n);
+    setRate();
     saveFrames();
 }
 
@@ -508,12 +753,13 @@ static const char* TEST_START = "lang=pl&userID=1&sessionID=0&basePath=spacemap&
         "&useHash=0&host=https://gbl6.darkorbit.com&browser=Unknown&fullscreen=1&gameclientPath=spacemap&gameclientAllowedInitDelay=10"
         "&requestScheme=https&useDeviceFonts=0&display2d=1&autoStartEnabled=1&mapID=1&allowChat=0";
 
-static void startTestGame() { startGame({narrow(testUrl), "https://gbl6.darkorbit.com/", 0, TEST_START}); }
+static void startTestGame(int pilot = 0) { startGame({narrow(testUrl), "https://gbl6.darkorbit.com/", pilot, TEST_START}); }
 
 static void offerFlash(const std::string& text) { tellPanel(L"{\"t\":\"game\",\"flash\":true,\"text\":" + quoted(text) + L"}"); }
 
 static void play() {
     if (gettingFlash) return;
+    if (!exists(ocxPath()) && shown == BOT) show(GAME);
     if (!exists(ocxPath())) return offerFlash("Gra potrzebuje pliku Flash, a na tym komputerze go nie ma. Program może pobrać go z serwera DarkBota i sprawdzić, czy to właściwy plik.");
     if (testMode == L"--test-flash") return startTestGame();
     openGameInThread();
@@ -534,13 +780,23 @@ static void getFlash() {
 
 static void fromPanel(const std::wstring& text) {
     auto m = split(text, L'\n');
-    if (m[0] == L"ready") sendSettings();
+    if (m[0] == L"ready") { sendSettings(); tellBot(); tellView(); }
+    if (m[0] == L"botSet" && m.size() == 2) {
+        BotSettings settings = readBotSettings(narrow(m[1]));
+        settings.extra = botSettings().extra; // That isn't for the page to decide
+        settings.missions = settings.missions && settings.extra;
+        saveBot(settings);
+    }
     if (m[0] == L"save" && m.size() == 2 && m[1].size() < 500000) saveSettings(narrow(m[1]));
     if (!loggedIn) return;
     if (m[0] == L"load") loadAuctions();
     if (m[0] == L"start") startBidding(m);
     if (m[0] == L"stop" && auctionStop) auctionStop->set();
+    if (m[0] == L"count") { earnings.reset(); showEarnings(game != nullptr); }
     if (m[0] == L"play") play();
+    if (m[0] == L"botStart") { if (game) startBot(); else { botWaits = true; play(); } }
+    if (m[0] == L"botStop") stopBot();
+    if (m[0] == L"tray") toTray();
     if (m[0] == L"flash") getFlash();
     if (m[0] == L"page" && m.size() == 2) { show(PAGES); page->Navigate(address(m[1]).c_str()); }
 }
@@ -550,10 +806,12 @@ static bool sure() {
     bool real = bidding && !biddingDry;
     if (!real && !game) return true;
     const wchar_t* text = real && game ? L"Licytowanie i gra są włączone. Zakończyć je?" : real ? L"Licytowanie jest włączone. Zakończyć je?" : L"Gra jest włączona. Zakończyć ją?";
-    return MessageBoxW(window, text, L"Moje konto DarkOrbit", MB_YESNO | MB_ICONQUESTION) == IDYES;
+    return MessageBoxW(window, text, L"MYDO", MB_YESNO | MB_ICONQUESTION) == IDYES;
 }
 
 // ---- The account's pages
+
+static std::wstring keptLogin() { return testMode.empty() ? knownFolder(FOLDERID_LocalAppData) + L"\\MojeKontoDarkOrbit\\logowanie.dat" : besideProgram(L"logowanie.dat"); }
 
 static void login(const std::wstring& name, const std::wstring& sid) {
     auto plain = [](const std::wstring& s) { return std::all_of(s.begin(), s.end(), [](wchar_t c) { return c < 128 && iswalnum(c); }); };
@@ -576,16 +834,107 @@ static void login(const std::wstring& name, const std::wstring& sid) {
     page->Navigate(address(L"internalStart").c_str());
 }
 
+static void loginAsKept() {
+    std::string name, sid;
+    if (!remember::load(keptLogin(), name, sid)) return setLogin(false, L"Wklej SID");
+    keepLogin = usingKept = true;
+    login(wide(name), wide(sid));
+    SecureZeroMemory(sid.data(), sid.size());
+}
+
+// At the start, after looking for a new version: then the program may still be exchanged without disturbing anything
+static void loginAtStart() {
+    static bool done = false;
+    if (done || !updateChecked || !page || !panel || (!testMode.empty() && testMode != L"--test-kept" && testMode != L"--test-update")) return;
+    done = true;
+    if (!loggedIn && !starting && exists(keptLogin())) { tellBar(L"wait|Otwieram zapamiętane konto..."); loginAsKept(); }
+    else if (!loggedIn && !starting) tellBar(L"wait|");
+}
+
+static bool startProgram(const std::wstring& arguments) {
+    wchar_t path[MAX_PATH];
+    GetModuleFileNameW(nullptr, path, MAX_PATH);
+    std::wstring line = L"\"" + std::wstring(path) + L"\" " + arguments;
+    STARTUPINFOW s = {sizeof s};
+    PROCESS_INFORMATION p = {};
+    if (!CreateProcessW(path, line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &s, &p)) return false;
+    CloseHandle(p.hThread);
+    CloseHandle(p.hProcess);
+    return true;
+}
+
+static bool useNewVersion() { // True when the new one took over
+    if (!newVersion) return false;
+    try {
+        update::install(newVersion->program);
+        if (!startProgram(L"--updated")) throw std::runtime_error("Nowa wersja się nie uruchomiła");
+        DestroyWindow(window);
+        return true;
+    } catch (const std::exception& e) { // For example no right to write there
+        newVersion.reset();
+        tellStates();
+        std::wstring text = wide(e.what()) + L". Otworzyć stronę, z której pobierzesz ją ręcznie?";
+        if (loggedIn && MessageBoxW(window, text.c_str(), L"Aktualizacja", MB_YESNO | MB_ICONWARNING) == IDYES)
+            ShellExecuteW(nullptr, L"open", L"https://github.com/sikorafranciszek/moje-konto-darkorbit/releases/latest", nullptr, nullptr, SW_SHOWNORMAL);
+    }
+    return false;
+}
+
+static void lookForUpdate() {
+    if (!testMode.empty() && testMode != L"--test-update") return;
+    std::thread([] {
+        update::Release* found = nullptr;
+        try {
+            update::Release r = update::get(VERSION, testMode.empty() ? 0 : _wtoi(testUrl.c_str()));
+            if (!r.version.empty()) found = new update::Release(std::move(r));
+        } catch (const std::exception&) {} // Next time
+        PostMessageW(window, UPDATE, 0, (LPARAM) found);
+    }).detach();
+}
+
 static void fromBar(const std::wstring& text) {
     auto m = split(text, L'|');
-    if (m[0] == L"login" && m.size() == 3) return login(m[1], m[2]);
+    if (m[0] == L"ready") {
+        tellBot();
+        tellBar(L"version|" + wide(VERSION));
+        if (justUpdated) tellBar(L"news|" + wide(VERSION) + L"|" + wide(WHATS_NEW));
+        std::string name, sid;
+        if (remember::load(keptLogin(), name, sid)) tellBar(L"kept|" + wide(name));
+        SecureZeroMemory(sid.data(), sid.size());
+        if (!updateChecked && (testMode.empty() || testMode == L"--test-update")) tellBar(L"wait|Sprawdzam, czy jest nowsza wersja...");
+        return;
+    }
+    if (m[0] == L"login" && m.size() == 4) {
+        if (starting) return;
+        if (m[2].empty() && exists(keptLogin())) return loginAsKept();
+        keepLogin = m[3] == L"1";
+        usingKept = false;
+        return login(m[1], m[2]);
+    }
+    if (m[0] == L"win" && m.size() == 2) { // The window's frame is drawn by the page
+        if (m[1] == L"move" || m[1] == L"top") {
+            if (m[1] == L"top" && IsZoomed(window)) return;
+            ReleaseCapture();
+            PostMessageW(window, WM_NCLBUTTONDOWN, m[1] == L"move" ? HTCAPTION : HTTOP, 0);
+        }
+        if (m[1] == L"min") ShowWindow(window, SW_MINIMIZE);
+        if (m[1] == L"max") ShowWindow(window, IsZoomed(window) ? SW_RESTORE : SW_MAXIMIZE);
+        if (m[1] == L"close") PostMessageW(window, WM_CLOSE, 0, 0);
+        return;
+    }
+    if (m[0] == L"update" && sure()) { useNewVersion(); return; }
     if (!loggedIn) return;
+    if (m[0] == L"extra") { BotSettings settings = botSettings(); settings.extra = true; saveBot(settings); tellBot(); }
     if (m[0] == L"page" && m.size() == 2) { show(PAGES); page->Navigate(address(m[1]).c_str()); }
+    if (m[0] == L"account") show(PAGES);
     if (m[0] == L"auctions") show(AUCTIONS);
+    if (m[0] == L"stats") show(STATS);
     if (m[0] == L"game") show(GAME);
+    if (m[0] == L"bot") show(BOT);
+    if (m[0] == L"botStop") stopBot();
     if (m[0] == L"full" && game) { show(GAME); setFullScreen(true); SetFocus(GetWindow(gameWindow, GW_CHILD)); }
     if (m[0] == L"fps" && m.size() == 2) chooseFrames(_wtoi(m[1].c_str()));
-    if (m[0] == L"end" && game && MessageBoxW(window, L"Wyłączyć grę?", L"Moje konto DarkOrbit", MB_YESNO | MB_ICONQUESTION) == IDYES) { closeGame(); show(GAME); }
+    if (m[0] == L"end" && game && MessageBoxW(window, L"Wyłączyć grę?", L"MYDO", MB_YESNO | MB_ICONQUESTION) == IDYES) { closeGame(); show(GAME); showEarnings(false); }
     if (m[0] == L"back") { show(PAGES); page->GoBack(); }
     if (m[0] == L"reload") { show(PAGES); page->Reload(); }
     if (m[0] == L"logout" && sure()) { // Only forgets the session here, the account stays logged in for the bot
@@ -594,6 +943,8 @@ static void fromBar(const std::wstring& text) {
         if (SUCCEEDED(page.As(&page2)) && SUCCEEDED(page2->get_CookieManager(&cookies))) cookies->DeleteAllCookies();
         InternetSetCookieW((L"https://" + server + L".darkorbit.com").c_str(), L"dosid", L"; expires=Sat, 01-Jan-2000 00:00:00 GMT");
         page->Navigate(L"about:blank");
+        remember::forget(keptLogin());
+        tellBar(L"kept|");
         setLogin(false, L"");
     }
 }
@@ -656,10 +1007,19 @@ static void setUpPage() {
         if (url == L"about:blank" || !testUrl.empty()) return S_OK;
         bool refused = (url.find(L"action=external") != std::wstring::npos && url.find(L"action=externalDownload") == std::wstring::npos) || url.find(L"loginError") != std::wstring::npos;
         if (refused && !starting && game) tellBar(L"at|" + url); // The game goes on
-        else if (refused) setLogin(false, starting ? L"SID jest nieaktualny albo od innego serwera" : L"Sesja wygasła, podaj świeży SID");
+        else if (refused) {
+            remember::forget(keptLogin()); // It's of no use any more
+            tellBar(L"kept|");
+            setLogin(false, !starting ? L"Sesja wygasła, podaj świeży SID" : usingKept ? L"Zapamiętana sesja wygasła, podaj świeży SID" : L"SID jest nieaktualny albo od innego serwera");
+        }
         else if (!ok && starting) setLogin(false, L"Brak połączenia z serwerem gry");
         else {
-            if (starting) setLogin(true, server);
+            if (starting) {
+                if (!keepLogin) remember::forget(keptLogin());
+                else if (!usingKept) remember::save(keptLogin(), narrow(server), session);
+                tellBar(keepLogin ? L"kept|" + server : L"kept|");
+                setLogin(true, server);
+            }
             tellBar(L"at|" + url);
         }
         starting = false;
@@ -667,7 +1027,7 @@ static void setUpPage() {
     }).Get(), nullptr);
 }
 
-static void failed(const wchar_t* text) { MessageBoxW(window, text, L"Moje konto DarkOrbit", MB_ICONERROR); PostQuitMessage(1); }
+static void failed(const wchar_t* text) { MessageBoxW(window, text, L"MYDO", MB_ICONERROR); PostQuitMessage(1); }
 
 static HRESULT createView(ComPtr<ICoreWebView2Controller>& host, ComPtr<ICoreWebView2>& view, void (*then)()) {
     ComPtr<ICoreWebView2Environment10> env;
@@ -680,7 +1040,7 @@ static HRESULT createView(ComPtr<ICoreWebView2Controller>& host, ComPtr<ICoreWeb
         host = c;
         c->get_CoreWebView2(&view);
         ComPtr<ICoreWebView2Controller2> c2;
-        if (SUCCEEDED(host.As(&c2))) c2->put_DefaultBackgroundColor({255, 18, 22, 29});
+        if (SUCCEEDED(host.As(&c2))) c2->put_DefaultBackgroundColor({255, 3, 6, 11});
         ComPtr<ICoreWebView2Settings> settings;
         view->get_Settings(&settings);
         settings->put_IsStatusBarEnabled(FALSE);
@@ -720,11 +1080,28 @@ static std::vector<std::wstring> componentFolders() {
     return out;
 }
 
+static std::string resource(const wchar_t* name) {
+    HRSRC r = FindResourceW(nullptr, name, RT_RCDATA);
+    HGLOBAL g = r ? LoadResource(nullptr, r) : nullptr;
+    return g ? std::string((const char*) LockResource(g), SizeofResource(nullptr, r)) : "";
+}
+
+// A page from the folder ui, put together with what the pages share
+static std::wstring uiPage(const wchar_t* name) {
+    std::string page = resource(name);
+    for (auto& [mark, part] : {std::pair<const char*, const wchar_t*>{"/*theme*/", L"THEME"}, {"<!--icons-->", L"ICONS"}, {"/*space*/", L"SPACE"}}) {
+        size_t at = page.find(mark);
+        if (at != std::string::npos) page.replace(at, strlen(mark), resource(part));
+    }
+    return wide(page);
+}
+
 static void start(size_t attempt = 0) {
     auto folders = componentFolders();
     if (attempt >= folders.size()) return failed(L"Brak składnika WebView2 w Windows. Zainstaluj \"WebView2 Runtime\" ze strony Microsoft.");
     PWSTR local = nullptr;
     SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &local);
+    // The name from before MYDO, so that Flash and the kept login are still found
     std::wstring folder = std::wstring(local ? local : L"") + L"\\MojeKontoDarkOrbit";
     CoTaskMemFree(local);
     auto options = Make<CoreWebView2EnvironmentOptions>();
@@ -739,7 +1116,7 @@ static void start(size_t attempt = 0) {
                 if (SUCCEEDED(e->TryGetWebMessageAsString(&s))) fromBar(take(s));
                 return S_OK;
             }).Get(), nullptr);
-            bar->NavigateToString(wide(std::string(UI_HTML_1) + UI_HTML_2).c_str());
+            bar->NavigateToString(uiPage(L"BAR").c_str());
             createView(pageHost, page, [] {
                 setUpPage();
                 createView(panelHost, panel, [] {
@@ -748,8 +1125,9 @@ static void start(size_t attempt = 0) {
                         if (SUCCEEDED(e->TryGetWebMessageAsString(&s))) fromPanel(take(s));
                         return S_OK;
                     }).Get(), nullptr);
-                    panel->NavigateToString(wide(std::string(PANEL_HTML_1) + PANEL_HTML_2).c_str());
-                    if (testUrl.empty()) return;
+                    panel->NavigateToString(uiPage(L"PANEL").c_str());
+                    loginAtStart();
+                    if (testUrl.empty() || testMode == L"--test-update") return;
                     server = L"gbl6";
                     SetTimer(window, 1, testWait, nullptr);
                 });
@@ -760,7 +1138,23 @@ static void start(size_t attempt = 0) {
 }
 
 static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
+    static const UINT newTaskbar = RegisterWindowMessageW(L"TaskbarCreated"); // Explorer was started again, the icons are gone
+    if (msg == newTaskbar && inTray) { NOTIFYICONDATAW n = trayIcon(); Shell_NotifyIconW(NIM_ADD, &n); return 0; }
     switch (msg) {
+        case WM_NCCALCSIZE: { // No frame on top, the bar takes its place. The sides stay, they're for changing the size.
+            if (!w || fullScreen) break;
+            RECT& r = ((NCCALCSIZE_PARAMS*) l)->rgrc[0];
+            LONG top = r.top;
+            DefWindowProcW(h, msg, w, l);
+            UINT dpi = GetDpiForWindow(h);
+            r.top = top + (IsZoomed(h) ? GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi) : 0);
+            return 0;
+        }
+        case WM_GETMINMAXINFO: {
+            UINT dpi = GetDpiForWindow(h);
+            ((MINMAXINFO*) l)->ptMinTrackSize = {MulDiv(1060, dpi, 96), MulDiv(640, dpi, 96)};
+            return 0;
+        }
         case WM_SIZE:
             if (w != SIZE_MINIMIZED) layout(); // The game keeps its size and goes on
             return 0;
@@ -797,11 +1191,54 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
             if (loggedIn && !game) play();
             return 0;
         }
+        case EARNED: {
+            std::unique_ptr<Belongings> b((Belongings*) l);
+            if ((int) w != account || !game) return 0;
+            earnings.add(*b, GetTickCount64() / 1000.0);
+            showEarnings(true);
+            return 0;
+        }
+        case BOT_TOLD: {
+            std::unique_ptr<BotNews> news((BotNews*) l);
+            if ((int) w != account || !bot) return 0;
+            static ULONGLONG told = 0;
+            if (GetTickCount64() - told > 700) {
+                told = GetTickCount64();
+                std::wstring cargo = news->maxCargo > 0 ? grouped(news->cargo) + L" / " + grouped(news->maxCargo) : L"";
+                trayTip(L"MYDO: " + (news->on ? wide(news->status) : std::wstring(L"bot stoi")));
+                if (news->on) tellBar(L"flies|" + wide(news->map) + L"|" + cargo + L"|" + wide(news->status));
+            }
+            if (!inTray && shown == BOT) tellPanel(wide(news->json)); // Elsewhere it isn't seen
+            return 0;
+        }
+        case BOT_ENDED: {
+            std::unique_ptr<std::string> why((std::string*) l);
+            if ((int) w != account) return 0;
+            if (shown == GAME) bot.reset();
+            setRate();
+            layout();
+            tellStates();
+            notify(wide(*why));
+            return 0;
+        }
+        case TRAY:
+            if (l == WM_LBUTTONUP || l == NIN_BALLOONUSERCLICK) fromTray();
+            if (l == WM_RBUTTONUP) trayMenu();
+            return 0;
+        case UPDATE: {
+            std::unique_ptr<update::Release> found((update::Release*) l);
+            bool first = !updateChecked;
+            updateChecked = true;
+            if (found) newVersion = std::move(found);
+            if (newVersion && first && !loggedIn && !starting && useNewVersion()) return 0;
+            if (newVersion) tellStates();
+            loginAtStart();
+            return 0;
+        }
         case OPEN_PAGE: {
             std::unique_ptr<std::wstring> action((std::wstring*) l);
             if ((int) w != account || !loggedIn) return 0;
-            show(PAGES);
-            page->Navigate(address(*action).c_str());
+            tellBar(L"offer|" + *action); // Also things that can't be used ask for it, so the game isn't left without the user wanting that
             return 0;
         }
         case WM_CLOSE:
@@ -812,6 +1249,13 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
             return 0;
         case WM_TIMER:
             if (w == 2) return straightenPages(), 0;
+            if (w == 3) return lookForUpdate(), 0;
+            if (w == 4) { // The answer takes too long, don't hold up the login. It may still come later.
+                KillTimer(h, 4);
+                updateChecked = true;
+                loginAtStart();
+                return 0;
+            }
             KillTimer(h, 1);
             if (testUrl == L"login") { // A made-up session, the server should refuse it
                 testUrl.clear();
@@ -821,7 +1265,13 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
             session = "abcdef1234567890"; // Made up
             setLogin(true, L"test");
             if (testMode == L"--test-auctions") return show(AUCTIONS), 0;
+            if (testMode == L"--test-bot") return show(BOT), 0;
             if (testMode == L"--test-flash") return show(GAME), 0; // As on a computer without the Flash file
+            if (testMode == L"--test-fly") { // The same, with the bot waiting for a map that never comes
+                shown = BOT;
+                botWaits = true;
+                return startTestGame(1), 0;
+            }
             if (testMode == L"--test-game") { // The game's public start screen, without an account
                 shown = GAME;
                 startTestGame();
@@ -830,6 +1280,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
             page->Navigate(testUrl.c_str());
             return 0;
         case WM_DESTROY:
+            if (inTray) { NOTIFYICONDATAW n = trayIcon(); Shell_NotifyIconW(NIM_DELETE, &n); }
             if (auctionStop) auctionStop->set();
             closeGame();
             closeFlash();
@@ -844,7 +1295,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     OleInitialize(nullptr);
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-    if (argc >= 3 && !wcsncmp(argv[1], L"--test", 6)) { if (argc > 3) testWait = _wtoi(argv[3]); if (argc > 4) testPort = _wtoi(argv[4]); testMode = argv[1]; testUrl = argv[2]; }
+    if (argc >= 3 && !wcsncmp(argv[1], L"--test", 6)) { if (argc > 3) testWait = _wtoi(argv[3]); if (argc > 4) testPort = _wtoi(argv[4]); testMode = argv[1]; if (testMode != L"--test-kept") testUrl = argv[2]; }
+
+    justUpdated = argc == 2 && !wcscmp(argv[1], L"--updated");
+    std::thread(update::removeOld).detach();
 
     setUpFrames();
     dontSlowDown();
@@ -854,13 +1308,22 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     wc.hInstance = instance;
     wc.lpszClassName = L"MyAccount";
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    wc.hbrBackground = CreateSolidBrush(RGB(18, 22, 29));
+    wc.hIcon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1));
+    wc.hbrBackground = CreateSolidBrush(RGB(3, 6, 11));
     RegisterClassW(&wc);
-    window = CreateWindowExW(0, wc.lpszClassName, L"Moje konto DarkOrbit", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, 1280, 860, nullptr, nullptr, instance, nullptr);
+    window = CreateWindowExW(0, wc.lpszClassName, L"MYDO", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, 1360, 880, nullptr, nullptr, instance, nullptr);
     BOOL dark = TRUE;
     DwmSetWindowAttribute(window, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof dark);
+    COLORREF edge = RGB(38, 56, 74);
+    DwmSetWindowAttribute(window, 34 /* DWMWA_BORDER_COLOR, Windows 11 */, &edge, sizeof edge);
+    MARGINS shadow = {0, 0, 1, 0}; // Windows draws the shadow and the round corners only for a window with a frame
+    DwmExtendFrameIntoClientArea(window, &shadow);
+    SetWindowPos(window, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
     ShowWindow(window, SW_SHOW);
     SetTimer(window, 2, 500, nullptr);
+    SetTimer(window, 3, 3 * 3600 * 1000, nullptr); // For a program that's left on
+    if (justUpdated || (!testMode.empty() && testMode != L"--test-update")) updateChecked = true;
+    else { SetTimer(window, 4, 7000, nullptr); lookForUpdate(); }
     start();
 
     MSG msg;

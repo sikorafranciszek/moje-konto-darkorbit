@@ -1,0 +1,82 @@
+<!doctype html><html lang="pl"><meta charset="utf-8"><title>MYDO</title><style>/*theme*/
+/* The window has no frame of its own, this is it */
+#bar{display:none;position:relative;height:56px;align-items:stretch;background:linear-gradient(180deg,#0f1b29,#070d15 88%);white-space:nowrap}
+#bar::after{content:"";position:absolute;left:0;right:0;bottom:0;height:1px;background:linear-gradient(90deg,var(--amber),rgba(255,180,54,.25) 170px,var(--edge2) 420px,var(--edge2))}
+.brand{display:flex;align-items:center;gap:11px;padding:0 24px 0 16px;font:700 19px/1 var(--ui);letter-spacing:.12em}.brand svg{width:46px;height:35px;filter:drop-shadow(0 0 9px rgba(255,160,50,.4))}
+#tabs{display:flex;min-width:0;overflow:hidden}.brand,#update,#offer,#ing,#me,.win{flex:none}
+#tabs button{position:relative;display:flex;align-items:center;gap:9px;padding:0 17px;font:600 14px/1 var(--ui);letter-spacing:.05em;text-transform:uppercase;color:var(--dim);transition:color .3s var(--ease)}
+#tabs button::before{content:"";position:absolute;inset:0;background:linear-gradient(180deg,rgba(255,180,54,0),rgba(255,160,50,.2));opacity:0;transition:opacity .35s var(--ease)}
+#tabs button::after{content:"";position:absolute;left:12px;right:12px;bottom:0;height:3px;background:linear-gradient(90deg,var(--hot),var(--amber));clip-path:polygon(5px 0,calc(100% - 5px) 0,100% 100%,0 100%);transform:scaleX(0);transition:transform .4s var(--ease);z-index:1}
+#tabs button:hover{color:var(--ink)}#tabs button.on{color:#fff}#tabs button.on::before{opacity:1}#tabs button.on::after{transform:none}#tabs button.on svg{color:var(--amber)}#tabs button:focus-visible{color:var(--amber)}
+#dot,#botdot{display:none;width:7px;height:7px;border-radius:50%;background:var(--amber);box-shadow:0 0 9px var(--amber);animation:beat 1.8s infinite var(--ease)}#dot.real,#botdot{background:var(--green);box-shadow:0 0 9px var(--green)}
+.grab{flex:1;min-width:14px}
+#ing{display:none;align-items:center;gap:8px;margin-right:12px}#ing .btn{height:32px;padding:0 10px;--c:7px}
+#ing .field{--c:7px}#ing select{height:32px;width:94px;padding:0 6px 0 10px;font-size:14px;cursor:pointer;color:#d5e4f1;background:#0a131e;margin:1px;width:92px;height:30px}
+#update{display:none;align-self:center;height:32px;margin-right:12px;--c:7px;font-size:13px;padding:0 13px}
+#me{display:flex;align-items:center;gap:10px;padding:0 6px 0 14px;font:400 14px var(--ui);color:var(--soft)}#me svg{color:var(--cyan)}#out{font:400 13px var(--ui);color:var(--dim);padding:7px 9px;transition:color .25s var(--ease)}#out:hover,#out:focus-visible{color:var(--amber)}
+.win{display:flex;margin-left:6px}.win button{width:44px;display:grid;place-items:center;color:var(--dim);transition:background .2s var(--ease),color .2s var(--ease)}.win button:hover{background:rgba(126,186,228,.14);color:#fff}.win button:last-child:hover{background:#d5342c}.win svg{width:15px;height:15px;stroke-width:1.5}
+#sub{display:none;height:42px;align-items:center;gap:2px;padding:0 12px;background:#060b12;border-bottom:1px solid var(--edge2);white-space:nowrap;overflow-x:auto;scrollbar-width:none}
+#sub button{height:28px;padding:0 13px;font:400 14px/1 var(--ui);letter-spacing:.02em;color:var(--soft);clip-path:polygon(6px 0,100% 0,100% calc(100% - 6px),calc(100% - 6px) 100%,0 100%,0 6px);transition:background .25s var(--ease),color .25s var(--ease)}
+#sub button:hover{background:rgba(126,186,228,.13);color:#fff}#sub button:focus-visible{background:rgba(126,186,228,.3)}#sub button.on{background:linear-gradient(180deg,rgba(255,180,54,.32),rgba(255,140,40,.2));color:#ffdca0}#sub .move{display:grid;place-items:center;padding:0 9px}#sub .move svg{width:16px;height:16px}#sub i{width:1px;height:18px;background:var(--edge);margin:0 8px}
+@media (max-width:1320px){#tabs button{padding:0 12px}.brand{padding-right:14px}}@media (max-width:1265px){#tabs svg{display:none}}
+@media (max-width:1190px){.brand{font-size:0;gap:0;padding-right:8px}#tabs button{padding:0 10px}}
+@media (max-width:1150px){#sub button{padding:0 9px}}
+/* The bot at work, seen from the game */
+#watch{display:none;height:44px;align-items:center;gap:16px;padding:0 10px 0 18px;background:linear-gradient(90deg,rgba(82,230,160,.2),rgba(82,230,160,.05) 46%,rgba(6,11,18,1) 80%),#060b12;border-bottom:1px solid rgba(82,230,160,.35);white-space:nowrap;font:400 15px var(--ui)}#watch::before{content:"";width:9px;height:9px;rotate:45deg;background:var(--green);box-shadow:0 0 10px var(--green);animation:beat 1.4s infinite var(--ease)}
+#watch b{font-weight:600;letter-spacing:.01em}#watch .what{color:var(--soft);overflow:hidden;text-overflow:ellipsis;min-width:0;flex:1}#watch .cargo{color:var(--soft);font-variant-numeric:tabular-nums}#watch .btn{height:32px;--c:8px;font-size:13px;padding:0 15px}
+#offer{display:none;align-self:center;height:32px;margin-right:12px;--c:7px;font-size:13px;padding:0 13px;--e:linear-gradient(160deg,#a9e6ff,#4ba8d6 50%,#2c6f94)}
+/* Login */
+#login{position:relative;height:100vh;overflow:hidden}#sky{position:absolute;inset:0;width:100%;height:100%;background:radial-gradient(circle at 78% 55%,#12324a,#03060b 60%)}
+#login .top{position:absolute;inset:0 0 auto 0;height:44px;display:flex;justify-content:flex-end;z-index:2}
+#login form{position:absolute;left:clamp(28px,7vw,120px);top:50%;translate:0 -50%;width:392px;z-index:1}
+#login header{display:flex;align-items:center;gap:20px;margin-bottom:30px;animation:rise .9s var(--ease) both}#login header svg{width:112px;height:86px;filter:drop-shadow(0 0 22px rgba(255,150,40,.45))}
+h1{margin:0;font:700 62px/.9 var(--ui);letter-spacing:.075em;background:linear-gradient(180deg,#fff 20%,#a9c4d8);background-clip:text;color:transparent}header p{margin:10px 0 0;font:400 15px/1.2 var(--ui);letter-spacing:.03em;color:var(--soft)}
+.dock{--c:18px;--f:linear-gradient(180deg,rgba(13,24,37,.93),rgba(6,11,18,.95));padding:26px 26px 22px;display:grid;gap:17px;animation:rise .9s .1s var(--ease) both}
+.dock>label{display:grid;gap:7px}.dock .tick{display:flex;align-items:center;gap:11px;cursor:pointer;color:var(--soft)}
+#go{width:100%;height:56px;font-size:17px;--c:13px}#msg{min-height:20px;color:#ff978c;line-height:1.4}#msg.calm{color:var(--soft)}#msg:empty{display:none}
+#news{--c:10px;--e:linear-gradient(90deg,var(--green),rgba(82,230,160,.2));--f:linear-gradient(180deg,#0c211a,#081510);padding:12px 15px;color:#b4f3d3;line-height:1.45;margin-bottom:14px;animation:rise .9s .05s var(--ease) both}
+.hint{margin:18px 2px 0;font-size:13px;line-height:1.5;color:#93a9bb;max-width:380px;animation:rise .9s .2s var(--ease) both}#version{position:absolute;right:26px;bottom:20px;margin:0;font-family:var(--ui)}
+</style><!--icons-->
+<div id="bar"><div class="brand"><svg><use href="#logo"/></svg>MYDO</div>
+<nav id="tabs"><button data-do="game" data-view="game"><svg class="ic"><use href="#i-ship"/></svg>Gra</button><button data-do="bot" data-view="bot"><svg class="ic"><use id="botic" href="#i-ore"/></svg><span id="botname">Palladium</span><i id="botdot"></i></button><button data-do="auctions" data-view="auctions"><svg class="ic"><use href="#i-bid"/></svg>Licytacje<i id="dot"></i></button><button data-do="stats" data-view="stats"><svg class="ic"><use href="#i-stats"/></svg>Statystyki</button><button data-do="account" data-view="pages"><svg class="ic"><use href="#i-pilot"/></svg>Konto</button></nav>
+<span class="grab grabs"></span><button id="offer" class="btn cut"></button><button id="update" class="btn cut go" data-do="update"></button>
+<span id="ing"><span class="cut field"><select id="fps" title="Klatki na sekundę" aria-label="Klatki na sekundę"><option value="60">60 FPS<option value="90">90 FPS<option value="120">120 FPS<option value="144">144 FPS<option value="160">160 FPS<option value="165">165 FPS<option value="180">180 FPS<option value="240">240 FPS</select></span><button class="btn cut" data-do="full" title="Pełny ekran (F11)" aria-label="Pełny ekran"><svg class="ic"><use href="#i-full"/></svg></button><button class="btn cut" data-do="end" title="Wyłącz grę" aria-label="Wyłącz grę"><svg class="ic"><use href="#i-power"/></svg></button></span>
+<span id="me"><span id="who"></span><button id="out" data-do="logout">Zmień konto</button></span>
+<span class="win"><button data-win="min" title="Minimalizuj"><svg class="ic"><use href="#i-min"/></svg></button><button data-win="max" title="Maksymalizuj"><svg class="ic"><use href="#i-max"/></svg></button><button data-win="close" title="Zamknij"><svg class="ic"><use href="#i-close"/></svg></button></span></div>
+<div id="sub"><button class="move" title="Wstecz" data-do="back"><svg class="ic"><use href="#i-back"/></svg></button><button class="move" title="Odśwież" data-do="reload"><svg class="ic"><use href="#i-again"/></svg></button><i></i><span id="pages"></span></div>
+<div id="watch"><b>Bot steruje statkiem</b><span class="what" id="doing"></span><span class="cargo" id="holds"></span><button class="btn cut halt" data-do="botStop"><svg class="ic solid"><use href="#i-stop"/></svg>Wyłącz bota</button></div>
+<div id="login"><canvas id="sky"></canvas><div class="top"><span class="grab grabs"></span><span class="win"><button data-win="min" title="Minimalizuj"><svg class="ic"><use href="#i-min"/></svg></button><button data-win="max" title="Maksymalizuj"><svg class="ic"><use href="#i-max"/></svg></button><button data-win="close" title="Zamknij"><svg class="ic"><use href="#i-close"/></svg></button></span></div>
+<form autocomplete="off"><header><svg><use href="#logo"/></svg><div><h1>MYDO</h1><p>Nieoficjalny klient DarkOrbit</p></div></header><div id="news" class="cut" hidden></div>
+<div class="cut dock"><label><span class="cap">Serwer</span><span class="cut field"><input id="server" maxlength="12" spellcheck="false" value="gbl6"></span></label><label><span class="cap">SID</span><span class="cut field"><input id="sid" type="password" maxlength="64" spellcheck="false" autofocus></span></label><label class="tick"><input type="checkbox" id="keep">Zapamiętaj mnie na tym komputerze</label><button id="go" class="btn cut go"><span class="shine"></span>Otwórz konto</button><div id="msg"></div></div>
+<p class="hint">SID trafia tylko na serwer gry. Zapisuje się, gdy zaznaczysz zapamiętanie, i tylko tutaj, zaszyfrowany przez Windows.</p></form><p class="hint" id="version"></p></div>
+<script>/*space*/
+const PAGES=[["Start","internalStart"],["Hangar","internalDock&tpl=internalDockEquipment"],["Statki","internalDock&tpl=internalDockShips"],["Sklep","internalDock"],["Skylab","internalSkylab"],["Aukcje","internalAuction"],["Bramki","internalGalaxyGates"],["Laboratorium","internalNanoTechFactory"],["Ulepszanie","internalItemUpgradeSystem"],["Klan","internalNewClan"],["Pilot","internalPilotSheet"],["Poczta","internalMessaging","Wiadomości"]];
+const $=i=>document.getElementById(i),send=s=>chrome.webview.postMessage(s),sky=space($('sky'),true);sky.start();
+for(const[n,a,t]of PAGES){const b=document.createElement('button');b.textContent=n;if(t)b.title=t;b.dataset.page=a;b.onclick=()=>send('page|'+a);$('pages').append(b)}
+document.querySelectorAll('[data-do]').forEach(b=>b.onclick=()=>send(b.dataset.do));
+document.querySelectorAll('[data-win]').forEach(b=>b.onclick=()=>send('win|'+b.dataset.win));
+document.querySelectorAll('.grabs').forEach(e=>{e.onpointerdown=v=>{if(v.button===0)send(v.clientY<5?'win|top':'win|move')};e.ondblclick=()=>send('win|max')});
+{const b=document.querySelector('#bar .brand');let at=null,n=[];b.onpointerdown=v=>{if(v.button)return;if(v.clientY<5)return send('win|top');at=[v.clientX,v.clientY]};b.onpointermove=v=>{if(at&&v.buttons&1&&Math.hypot(v.clientX-at[0],v.clientY-at[1])>4){at=null;n=[];send('win|move')}};
+b.onpointerup=()=>{if(!at)return;at=null;const t=performance.now();n=[...n.filter(x=>t-x<10000),t];if(n.length>9){n=[];send('extra')}}}
+document.querySelector('form').onsubmit=e=>{e.preventDefault();$('msg').textContent='';$('go').disabled=true;send('login|'+$('server').value.trim()+'|'+$('sid').value.trim()+'|'+($('keep').checked?1:0));$('sid').value=''};
+chrome.webview.addEventListener('message',e=>{const[k,...r]=e.data.split('|'),v=r.join('|');
+ if(k==='in'){$('login').style.display='none';sky.stop();$('bar').style.display='flex';$('who').textContent=v;$('go').disabled=false;mark()}
+ if(k==='out'){$('login').style.display='block';sky.start();$('bar').style.display=$('sub').style.display=$('watch').style.display=$('offer').style.display='none';$('msg').className='';$('msg').textContent=v;$('go').disabled=false;$('sid').focus()}
+ if(k==='wait'){$('msg').className='calm';$('msg').textContent=v}
+ if(k==='version')$('version').textContent='Wersja '+v;
+ if(k==='kept'){$('keep').checked=!!v;$('sid').placeholder=v?'zapamiętany':'';if(v)$('server').value=v}
+ if(k==='update'){$('update').textContent='Aktualizuj do '+v;$('update').style.display=v?'inline-flex':'none'}
+ if(k==='news'){const[n,...w]=v.split('|');$('news').textContent='Zaktualizowano do '+n+'. Co nowego: '+w.join('|')+'.';$('news').hidden=false}
+ if(k==='at'){url=v;mark()}if(k==='view'){view=v;mark()}if(k==='game'){playing=v==='1';mark()}
+ if(k==='fps'){$('fps').value=v;$('fps').style.display=$('fps').parentNode.style.display=v==='0'?'none':''}
+ if(k==='extra'){const was=$('botname').textContent;$('botname').textContent=v==='1'?'Bot':'Palladium';$('botic').setAttribute('href',v==='1'?'#i-aim':'#i-ore');if(v==='1'&&was!=='Bot'&&heard)document.querySelector('.brand svg').animate([{filter:'drop-shadow(0 0 9px rgba(255,160,50,.4))',transform:'none'},{filter:'drop-shadow(0 0 26px #ffb436) brightness(1.7)',transform:'scale(1.12)'},{filter:'drop-shadow(0 0 9px rgba(255,160,50,.4))',transform:'none'}],{duration:900,easing:'cubic-bezier(.2,.8,.2,1)'});heard=true}
+ if(k==='bot'){flies=v==='1';$('botdot').style.display=flies?'inline-block':'none';mark()}
+ if(k==='flies'){const[m,c,...w]=v.split('|');$('doing').textContent=(m?m+': ':'')+w.join('|');$('holds').textContent=c?'Ładownia '+c:''}
+ if(k==='offer'){clearTimeout(offering);const p=[...PAGES].sort((a,b)=>b[1].length-a[1].length).find(p=>v.startsWith(p[1]));$('offer').textContent='Otwórz: '+(p?p[0]:'stronę gry');$('offer').onclick=()=>{$('offer').style.display='none';send('page|'+v)};$('offer').style.display='inline-flex';offering=setTimeout(()=>$('offer').style.display='none',12000)}
+ if(k==='bid'){$('dot').style.display=v==='0'?'none':'inline-block';$('dot').className=v==='2'?'real':''}});
+$('fps').onchange=()=>send('fps|'+$('fps').value);
+let heard=false,url='',view='pages',playing=false,flies=false,offering=0;
+function mark(){let best=null;for(const b of document.querySelectorAll('[data-page]')){b.className='';if(url.includes('action='+b.dataset.page)&&(!best||b.dataset.page.length>best.dataset.page.length))best=b}if(best&&view==='pages')best.className='on';
+ for(const b of document.querySelectorAll('[data-view]'))b.className=b.dataset.view===view?'on':'';$('ing').style.display=playing&&view==='game'?'flex':'none';$('me').style.display=playing&&view==='game'?'none':'';$('watch').style.display=view==='game'&&flies?'flex':'none';$('sub').style.display=view==='pages'&&$('bar').style.display==='flex'?'flex':'none'}
+send('ready');
+</script></html>

@@ -51,17 +51,19 @@ static bool write(BYTE* at, const void* what, size_t size) {
 }
 
 // A call only reaches 2 GB away, so the jump to our function has to be near
-static BYTE* jumpNear(BYTE* place, void* to) {
+static BYTE* jumpsNear(BYTE* place, void* const* to, int count) { // 16 bytes each, null if there's no place
     for (LONGLONG distance = 0x1000000; distance < 0x70000000; distance += 0x100000) for (int sign : {1, -1}) {
         auto p = (BYTE*) VirtualAlloc((void*) (((ULONGLONG) place + sign * distance) & ~0xFFFFULL), 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
         if (!p) continue;
         const BYTE jump[] = {0x48, 0xB8}, rax[] = {0xFF, 0xE0}; // mov rax, address; jmp rax
-        memcpy(p, jump, 2);
-        memcpy(p + 2, &to, 8);
-        memcpy(p + 10, rax, 2);
+        for (int i = 0; i < count; i++) {
+            memcpy(p + i * 16, jump, 2);
+            memcpy(p + i * 16 + 2, to + i, 8);
+            memcpy(p + i * 16 + 10, rax, 2);
+        }
         DWORD old;
-        VirtualProtect(p, 4096, PAGE_EXECUTE_READ, &old);
-        FlushInstructionCache(GetCurrentProcess(), p, 12);
+        if (!VirtualProtect(p, 4096, PAGE_EXECUTE_READ, &old)) { VirtualFree(p, 0, MEM_RELEASE); return nullptr; }
+        FlushInstructionCache(GetCurrentProcess(), p, count * 16);
         return p;
     }
     return nullptr;
@@ -77,6 +79,7 @@ static void (*handleMessage)(MSG&);
 
 static DWORD WINAPI clockThread(void*) {
     HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, 2 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */, TIMER_ALL_ACCESS);
+    if (!timer) timer = CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS); // Windows 10 before 1803, about 1 ms
     if (!timer) return 0;
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST); // Only sleeps and posts
     for (;;) {
@@ -93,7 +96,14 @@ static DWORD WINAPI clockThread(void*) {
 // there'd always be a next frame, so what waits is done before each one.
 static void doWhatWaits() {
     MSG m;
-    for (int i = 0; i < 16 && PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE | PM_QS_INPUT); i++) handleMessage(m);
+    // Only one move of the mouse: each can take a millisecond or two, and until it's done there's always a new one, so 16 made a frame of 30 ms
+    bool moved = false;
+    for (int i = 0; i < 16 && PeekMessageW(&m, nullptr, 0, 0, PM_NOREMOVE | PM_QS_INPUT); i++) {
+        if (m.message == WM_MOUSEMOVE && moved) break; // The next frame gets the newest place
+        if (!PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE | PM_QS_INPUT)) break;
+        moved = moved || m.message == WM_MOUSEMOVE;
+        handleMessage(m);
+    }
     if (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE | PM_QS_PAINT)) handleMessage(m);
     if (PeekMessageW(&m, nullptr, WM_TIMER, WM_TIMER, PM_REMOVE)) handleMessage(m);
 }
@@ -131,14 +141,25 @@ void watch(HWND flash, void (*handle)(MSG&)) {
 struct Call { DWORD from, original; void* to; };
 static const Call calls[] = {
     {0x466E47, 0x4B222C, (void*) &fastTimer},
-    {0x2491E6, 0x1C3BA0, (void*) &fastNextClip},
+    {0x2491E6, 0x1C3BA0, (void*) &fastFirstClip},
     {0x2492D0, 0x1C3BA0, (void*) &fastNextClip},
     {0x2490F5, 0x1B758C, (void*) &fastPurge},
     {0x2995BD, 0x1C2AD0, (void*) &fastFlatLayer},
+    {0x049099, 0x1C3BA0, (void*) &fastNextForMouse},
+    {0x29594D, 0x048FB8, (void*) &fastMouse},
+    {0x295D80, 0x048FB8, (void*) &fastMouse},
+    {0x2964C4, 0x048FB8, (void*) &fastMouse},
+    {0x29675B, 0x048FB8, (void*) &fastMouse},
+    {0x296CC9, 0x048FB8, (void*) &fastMouse},
     {0x2A74CA, 0x2A75F0, (void*) &fastQueue},
     {0x2A77BE, 0x3997CC, (void*) &fastSignal},
     {0x2A769A, 0x399B20, (void*) &fastWait},
     {0x2A916C, 0x399B20, (void*) &fastWait},
+    {0x2A8F23, 0x2A90D8, (void*) &fastLastWait},
+    {0x6F0465, 0x6F2DB0, (void*) &fastNoPause},
+    {0x6F04FC, 0x6F2DB0, (void*) &fastNoPause},
+    {0x6F058D, 0x6F2DB0, (void*) &fastNoPause},
+    {0x4AE984, 0x3718E0, (void*) &fastStack},
 };
 
 // Flash cleans up unused memory after it grew by a part that depends on how much is used: with over 300 MB, as in this game, by 12.5%, so every
@@ -146,11 +167,18 @@ static const Call calls[] = {
 static void cleanUpLessOften(BYTE* b) {
     static const double usual[7] = {2.5, 2, 1.75, 1.5, 1.25, 1.2, 1.125}; // Up to 10, 25, 50, 75, 150, 300 MB and more
     auto table = (double*) (b + 0xC1D528);
-    if (!memcmp(table, usual, sizeof usual)) table[4] = table[5] = table[6] = 1.35;
+    if (!memcmp(table, usual, sizeof usual)) table[4] = table[5] = table[6] = 1.6;
 }
 
+static void lead(BYTE* b, const Call& c, BYTE* to) {
+    int distance = (int) (to - (b + c.from + 5));
+    write(b + c.from + 1, &distance, 4);
+}
+
+// All or none: some work only together, without fastWait a queue could wait for ever
 static void replaceCalls(BYTE* b) {
-    for (auto& c : calls) { // All or none
+    static const int COUNT = sizeof calls / sizeof *calls;
+    for (auto& c : calls) {
         int distance = (int) c.original - (int) (c.from + 5);
         if (b[c.from] != 0xE8 || memcmp(b + c.from + 1, &distance, 4)) return;
     }
@@ -163,11 +191,19 @@ static void replaceCalls(BYTE* b) {
     fastTools.perSecond = f.QuadPart;
     fastTools.signal = SetEvent;
     fastTools.secret = (now.QuadPart ^ (long long) GetCurrentProcessId() << 32) * 0x5851F42D4C957F2Dll;
-    for (auto& c : calls) {
-        BYTE* jump = jumpNear(b + c.from, c.to);
-        if (!jump) continue; // Stays as it was
-        int distance = (int) (jump - (b + c.from + 5));
-        write(b + c.from + 1, &distance, 4);
+    MEMORY_BASIC_INFORMATION stack; // Always the same so far, but it's the system's own data
+    if (!VirtualQuery(&stack, &stack, sizeof stack) || stack.AllocationBase != fastStack()) return;
+    void* to[COUNT];
+    for (int i = 0; i < COUNT; i++) to[i] = calls[i].to;
+    if (!fastTools.seen) fastTools.seen = (unsigned long long*) VirtualAlloc(nullptr, FastTools::SEEN * 8, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    BYTE* jumps = fastTools.seen ? jumpsNear(b, to, COUNT) : nullptr;
+    if (!jumps) return;
+    for (int i = 0; i < COUNT; i++) lead(b, calls[i], jumps + i * 16);
+    for (auto& c : calls) { // Nothing runs in Flash yet
+        int distance = (int) c.original - (int) (c.from + 5);
+        if (memcmp(b + c.from + 1, &distance, 4)) continue;
+        for (auto& all : calls) lead(b, all, b + all.original);
+        return;
     }
 }
 
@@ -213,7 +249,8 @@ bool prepare(HMODULE flash) {
     if (!same(SWITCH_WRITE, switchCode, sizeof switchCode) || !same(SETTER_CALL, call, 5) || !same(SETTER, setterCode, sizeof setterCode)
             || !same(PLAYER_OF_STAGE, stageCode, sizeof stageCode) || !same(WINDOW_OF_PLAYER, windowCode, sizeof windowCode)) return false;
 
-    BYTE* jump = jumpNear(b + SETTER_CALL, (void*) &setRate);
+    void* setter = (void*) &setRate;
+    BYTE* jump = jumpsNear(b + SETTER_CALL, &setter, 1);
     if (!jump) return false;
     base = b;
     BYTE nothing[sizeof switchCode];
