@@ -74,20 +74,19 @@ Mission WorldReader::mission(uint64_t quest) {
     return m;
 }
 
-// The game keeps its parts in a table by name, like the windows
-uint64_t WorldReader::findMissions() {
+// The game keeps its parts in a table by name, like the windows. Their classes have the same names.
+std::map<std::string, uint64_t> WorldReader::findParts(const std::vector<std::string>& wanted) {
     std::mutex lock;
-    std::vector<uint64_t> names;
-    uint64_t found = 0;
+    std::vector<uint64_t> names, values;
     searchMemory(process, [&](uint64_t base, const uint64_t* d, size_t n) {
         for (size_t k = 0; k + 5 < n; k++)
-            if ((int32_t) d[k + 4] == 10 && valid(d[k + 2]) && string(base + k * 8) == "QuestProxy") {
+            if (valid(d[k + 2]) && std::any_of(wanted.begin(), wanted.end(), [&](const std::string& w) { return (int32_t) d[k + 4] == (int32_t) w.size() && string(base + k * 8) == w; })) {
                 std::lock_guard<std::mutex> g(lock);
                 names.push_back(base + k * 8 | 2);
             }
     });
-    if (names.empty()) return 0;
-    std::vector<uint64_t> values;
+    std::map<std::string, uint64_t> found;
+    if (names.empty()) return found;
     searchMemory(process, [&](uint64_t, const uint64_t* d, size_t n) {
         for (size_t k = 0; k + 1 < n; k++)
             if ((d[k] & 7) == 2 && (d[k + 1] & 7) == 1 && std::find(names.begin(), names.end(), d[k]) != names.end()) {
@@ -95,7 +94,7 @@ uint64_t WorldReader::findMissions() {
                 values.push_back(d[k + 1] & ~7ULL);
             }
     });
-    for (uint64_t v : values) if (kind(v) == "QuestProxy") found = v;
+    for (uint64_t v : values) for (auto& w : wanted) if (kind(v) == w && !isLeft(v)) found[w] = v;
     return found;
 }
 
@@ -165,7 +164,7 @@ void WorldReader::read(Missions& out) {
     if (!quests || kind(quests) != "QuestProxy") {
         quests = 0;
         if (GetTickCount64() - questsLooked < 4000) return;
-        quests = findMissions();
+        quests = findParts({"QuestProxy"})["QuestProxy"];
         questsLooked = GetTickCount64();
         if (!quests) return;
     }

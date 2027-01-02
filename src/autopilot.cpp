@@ -36,6 +36,11 @@ void Autopilot::finish(const std::string& why) {
     note(why);
 }
 
+void Autopilot::loadAgain(const std::string& why) {
+    again = loads < 3;
+    finish(why);
+}
+
 double Autopilot::away(double x, double y) const { return std::hypot(x - me.x, y - me.y); }
 int Autopilot::company() const { return me.info.size() > 2 ? (int) me.info[2] : 0; }
 
@@ -72,9 +77,16 @@ bool Autopilot::nearMine(Spot from, Spot to, double distance) const {
 
 void Autopilot::fly(double x, double y, bool exactly) {
     // Standing for long though it should fly: something is in the way. Then a wider or a narrower way is tried.
-    if (away(stillAt.x, stillAt.y) > 120) { stillAt = {me.x, me.y}; stillSince = now; stuck = std::max(0, stuck - 1); }
+    if (away(stillAt.x, stillAt.y) > 120) { stillAt = {me.x, me.y}; stillSince = now; stuck = std::max(0, stuck - 1); still = 0; }
     bool stands = now - stillSince > 5000;
-    if (stands) { stuck++; stillSince = now; way.clear(); }
+    if (stands) {
+        stuck++;
+        stillSince = now;
+        way.clear();
+        // No wall holds it for that long, whichever way it tries. The connection is gone, and maybe the game even says so.
+        if (++still >= 2) ship.lookAgain();
+        if (still >= 10) return loadAgain("Statek nie reaguje na polecenia.");
+    }
 
     // Mines are only seen from near, so a way that was free may not be any more
     auto around = mines({x, y}, exactly);
@@ -119,6 +131,16 @@ void Autopilot::tick() {
 
     if (lost()) return;
     const Thing* ours = there ? world.find(pilot) : nullptr;
+    bool dead = ours && ours->maxHp > 0 && ours->hp <= 0;
+    if (revives() && (dead || !ours)) {
+        if ((dead || now - seen > 1500) && revive(dead)) return; // Without a ship it may only be a jump
+    } else if (wreckSince) {
+        note("Statek naprawiony");
+        wreckSince = hurt = shotByPlayer = 0;
+        arrived = now;
+        lastHealth = ours->hp;
+        hits.clear();
+    }
     if (!ours) {
         if (now - seen > (map ? 120000u : 300000u)) return finish("Nie widzę statku. Mógł zostać zniszczony, sprawdź w zakładce Gra.");
         if (now - seen > 4000) say(there ? "Czekam na statek" : "Czekam na mapę");
@@ -128,6 +150,9 @@ void Autopilot::tick() {
     seen = now;
     if (world.map != map) {
         if (map) say("Jestem na " + starMap::name(world.map));
+        if (gate && gate->to == world.map) turnedBack.erase(map); // It got through
+        onward = turned = false;
+        reached = true;
         map = world.map;
         arrived = now;
         gate = nullptr;
@@ -160,19 +185,77 @@ void Autopilot::tick() {
 }
 
 bool Autopilot::lost() {
-    if (!world.open("lost_connection")) { lostSince = 0; return false; }
+    if (!world.open("lost_connection")) { lostSince = clicked = 0; return false; }
     if (!lostSince) lostSince = now;
     say("Gra straciła połączenie");
     if (now - lostSince < 3000 || now - lastReconnect < 10000) return true;
+    if (clicked >= 3 && loads < 3) return loadAgain("Gra straciła połączenie i nie łączy się ponownie."), true;
     reconnects.erase(std::remove_if(reconnects.begin(), reconnects.end(), [&](ULONGLONG t) { return now - t > 600000; }), reconnects.end());
     if (reconnects.size() >= 5) { // Most likely another program is on the same account, and they'd throw each other out for ever
         finish("Gra ciągle traci połączenie. Sprawdź, czy na tym koncie nie działa drugi klient albo bot.");
         return true;
     }
     reconnects.push_back(now);
+    clicked++;
     lastReconnect = now;
     seen = now;
     ship.reconnect();
+    return true;
+}
+
+// ---- Destroyed
+
+// Chooses the repair at the next gate, and at the base when that one can't be had. True while there's something to do about it.
+bool Autopilot::revive(bool dead) {
+    Wreck wreck;
+    ship.read(wreck);
+    if (!wreck.open) { // It comes up a few seconds later, and it's gone again while the repaired ship is loading
+        if (!dead || now - seen > 60000) return false;
+        say("Statek zniszczony");
+        return true;
+    }
+    seen = now;
+    if (!wreckSince) {
+        wreckSince = now;
+        wreckClicked = wreckReady = 0;
+        wreckClicks = 0;
+        repairing = false;
+        deaths++;
+        wrecks.erase(std::remove_if(wrecks.begin(), wrecks.end(), [&](ULONGLONG t) { return now - t > 3600000; }), wrecks.end());
+        wrecks.push_back(now);
+        note("Statek zniszczony" + (wreck.by.empty() ? "" : " przez: " + wreck.by));
+        target = box = 0;
+        way.clear();
+        running = onward = false;
+    }
+    if (wrecks.size() > 5) return finish("Statek został zniszczony 6 razy w ciągu godziny. Wybierz spokojniejszą mapę, napraw go w zakładce Gra i kliknij Start."), true;
+    const Wreck::Repair* best = nullptr;
+    size_t place = 0;
+    for (int kind : {Wreck::GATE, Wreck::BASE_FULL, Wreck::BASE})
+        for (size_t i = 0; i < wreck.repairs.size(); i++) {
+            auto& r = wreck.repairs[i];
+            if (!best && r.kind == kind && r.affordable && r.wait < 180) { best = &r; place = i; }
+        }
+    if (!best) return finish("Nie ma jak naprawić statku. Zrób to w zakładce Gra i kliknij Start."), true;
+    std::string where = best->kind == Wreck::GATE ? "przy portalu" : "w bazie";
+    if (best->wait > 0) { wreckReady = 0; return say("Naprawa " + where + " za " + std::to_string(best->wait) + " s"), true; }
+    if (!wreckReady) wreckReady = now;
+    say("Naprawiam statek " + where);
+    if (now - wreckSince < 2000 || now - wreckReady < 1000) return true; // The window comes up slowly
+    bool chosen = wreck.chosen == best->kind;
+    if (wreckClicked && now - wreckClicked < (repairing ? 6000u : 1000u)) return true;
+    // Where they are drawn: 116 wide with 34 between them, in the middle of a window of 524. The button is below them.
+    const double WIDTH = 524, EACH = 150, LARGE = 116;
+    if (wreckClicks > 12) return finish("Nie udało się naprawić statku. Zrób to w zakładce Gra i kliknij Start."), true;
+    wreckClicks++;
+    wreckClicked = now;
+    repairing = chosen; // Only when the game says that it's the right one, others cost more or take the ship away
+    if (!chosen) {
+        ship.clickAt(wreck.x + (WIDTH - EACH * (wreck.repairs.size() - 1.0) - LARGE) / 2 + EACH * place + LARGE / 2, wreck.y + 208);
+    } else {
+        note("Naprawa " + where + (best->cost > 0 ? ", koszt: " + std::to_string((long long) best->cost) : ", za darmo"));
+        ship.clickAt(wreck.x + WIDTH / 2, wreck.y + 426);
+    }
     return true;
 }
 
@@ -180,9 +263,11 @@ bool Autopilot::lost() {
 
 // Only when it's really been beaten, whoever did it. Others are around the palladium all the time, and going away each time somebody comes near or
 // shoots means there's more flying than collecting.
+// On its way to another map it's still best to go on, when it gets there. Those that shoot stay behind at the gate.
 bool Autopilot::danger() {
     double part = me.maxHp > 0 ? me.hp / me.maxHp : 1;
-    if (me.hp < lastHealth - 1) {
+    bool struck = me.hp < lastHealth - 1;
+    if (struck) {
         hurt = now;
         hits.push_back({now, lastHealth - me.hp});
     }
@@ -190,40 +275,77 @@ bool Autopilot::danger() {
     hits.erase(std::remove_if(hits.begin(), hits.end(), [&](auto& h) { return now - h.first > 8000; }), hits.end());
     double sum = 0, most = 0;
     for (auto& h : hits) { sum += h.second; most = std::max(most, h.second); }
-    double losing = (sum - most) / 8; // Health a second. One blow, like from a mine, doesn't mean that it goes on.
+    losing = (sum - most) / 8; // One blow, like from a mine, doesn't mean that it goes on
     // Whether it would still get to the gate, with something to spare
     const Gate* out = nearestGate();
     double toGate = out ? away(out->x, out->y) : 0;
     bool late = out && me.hp < losing * (toGate / (me.speed > 100 ? me.speed : 400) * 1.5 + 8);
     bool shot = std::any_of(world.things.begin(), world.things.end(), [&](const Thing& t) { return t.kind == "Ship" && t.id != pilot && t.attacks == pilot && t.info.size() > 2 && t.info[2] != 0; });
+    if (!shot && struck && fleesPlayers()) { // Rockets don't show who shoots. Then it's the enemy nearby, when there's no npc or mine that it could be.
+        auto around = [&](auto which, double distance) { return std::any_of(world.things.begin(), world.things.end(), [&](const Thing& t) { return t.id != pilot && away(t.x, t.y) < distance && which(t); }); };
+        shot = around([&](const Thing& t) { return isEnemy(t, me); }, 1000) && !around([&](const Thing& t) { return isNpc(t) && t.attacks == pilot; }, 1500) && !around([](const Thing& t) { return isMine(t); }, 400);
+    }
     if (shot) shotByPlayer = now;
-    if (!running && (part < runBelow() || (late && part < runBelow() + 0.1))) {
+    bool chased = fleesPlayers() && shotByPlayer && now - shotByPlayer < 15000;
+    if (!running && (part < runBelow() || (late && part < runBelow() + 0.1) || (chased && shot))) {
         running = true;
-        if (log) log("Uciekam, zostało " + std::to_string((int) (part * 100)) + "% życia");
+        reached = false;
+        onward = goesOn();
+        if (passes() && !onward) turnBack();
+        if (log) log(chased && shot ? "Uciekam, strzela do mnie gracz" : (onward ? "Lecę dalej do portalu, zostało " : "Uciekam, zostało ") + std::to_string((int) (part * 100)) + "% życia");
         beaten(target ? targetName : "");
         target = box = 0;
-    } else if (running && part >= goOnAbove()) {
-        running = false;
+    } else if (running && part >= goOnAbove() && !chased && (reached || !fleesPlayers())) {
+        running = onward = turned = false;
+        atGate = 0;
         if (log) log("Naprawiony, wracam");
     }
     return running;
 }
 
-void Autopilot::run() {
+// Where it's beaten back each time it has to fight after all, or it would never get through
+bool Autopilot::passes() const {
+    auto t = turnedBack.find(map);
+    return !fights() || (!defends() && (t == turnedBack.end() || t->second < 2));
+}
+
+void Autopilot::turnBack() {
+    if (!turned) turnedBack[map]++;
+    turned = true;
+}
+
+bool Autopilot::goesOn() const {
+    if (!gate || !passes()) return false;
+    const Gate& g = *gate;
     const Gate* nearest = nearestGate();
-    if (!nearest) return say("Uciekam, ale nie znam tu portalu");
-    if (away(nearest->x, nearest->y) > 200) {
-        say("Uciekam do portalu");
-        return fly(nearest->x, nearest->y, true);
+    if (!nearest || away(g.x, g.y) <= away(nearest->x, nearest->y)) return true;
+    double length = 0;
+    Spot at = {me.x, me.y};
+    if (std::hypot(wayTo.x - g.x, wayTo.y - g.y) < 1) for (Spot s : way) { length += std::hypot(s.x - at.x, s.y - at.y); at = s; } // Around the walls
+    return me.hp > losing * (std::max(length, away(g.x, g.y)) / (me.speed > 100 ? me.speed : 400) * 1.2 + 4);
+}
+
+void Autopilot::run() {
+    if (onward && !goesOn()) { onward = false; turnBack(); }
+    const Gate* to = onward ? gate : nearestGate();
+    if (!to) return say("Uciekam, ale nie znam tu portalu");
+    if (away(to->x, to->y) > 200) {
+        say(onward ? "Lecę dalej do portalu na " + starMap::name(to->to) : "Uciekam do portalu");
+        return fly(to->x, to->y, true);
     }
     // From 5-3 it's a long way back around, so it only jumps when it would be destroyed here: a player followed it, or there's hardly any health left
+    reached = true;
     bool hit = hurt && now - hurt < 4000, player = shotByPlayer && now - shotByPlayer < 4000;
-    if (hit && (me.hp < me.maxHp * 0.25 || (player && me.hp < me.maxHp * runBelow()))) {
+    // On its way it jumps at once instead of fighting here. When nothing happens the gate doesn't work.
+    bool leaves = hit && passes();
+    if (leaves && !atGate) atGate = now;
+    if (hit && ((leaves && now - atGate < 12000) || me.hp < me.maxHp * 0.25 || (player && me.hp < me.maxHp * runBelow()))) {
+        if (leaves && !onward) turnBack();
         say("Uciekam przez portal");
         return jump();
     }
     if (defend()) return;
-    say("Naprawiam się przy portalu"); // The ship repairs itself when nobody shoots
+    say(me.hp < me.maxHp * goOnAbove() ? "Naprawiam się przy portalu" : "Czekam przy portalu, aż będzie spokojnie"); // The ship repairs itself when nobody shoots
 }
 
 // ---- Fighting back
@@ -297,8 +419,9 @@ void Autopilot::aim(const Thing& npc) {
     box = 0;
 }
 
-// Kills npcs that shoot at us, one after another, and the one it aims at. True while there's one.
+// Kills npcs that shoot at us, one after another, and the one it aims at. True while there's one. On its way to another map it lets them shoot.
 bool Autopilot::defend() {
+    if (!fights()) return false;
     const Thing* npc = target ? world.find(target) : nullptr;
     if (target && !npc) { // It's gone when it's destroyed, but also when it gets too far away. A weak one doesn't live until its health is seen.
         if (lowest < 0.4 || (lastShot && now - lastDamage < 5000 && away(lastPlace.x, lastPlace.y) < 700)) {
@@ -309,15 +432,13 @@ bool Autopilot::defend() {
         target = 0;
     }
     if (npc && away(npc->x, npc->y) > (hunted ? 2600 : 1500)) { target = 0; npc = nullptr; }
+    if (!running && passes()) {
+        if (npc && !hunted) { target = 0; npc = nullptr; }
+        if (!npc) return false;
+    }
     if (!npc) {
-        int attackers = 0;
-        for (auto& t : world.things) {
-            if (!isNpc(t) || t.attacks != pilot || away(t.x, t.y) > 900) continue;
-            attackers++;
-            if (!isToFight(t)) continue;
-            if (!npc || away(t.x, t.y) < away(npc->x, npc->y)) npc = &t;
-        }
-        if (!npc || (!defends() && !running) || (!worksHere() && !running && attackers > 3)) return false; // On the way a whole flock is left behind, not fought
+        for (auto& t : world.things) if (isToFight(t) && (!npc || away(t.x, t.y) < away(npc->x, npc->y))) npc = &t;
+        if (!npc) return false;
         aim(*npc);
     }
     fight();
@@ -455,6 +576,9 @@ void Autopilot::travel(int to) {
     if (now - atGate > 15000) { // The other company's gate, for example
         badGates.push_back(gate);
         gate = nullptr;
+        ship.lookAgain();
+        // Two of them: more likely the game doesn't answer any more. When it was just loaded, then it isn't that.
+        if (badGates.size() >= 2 && !loads) return loadAgain("Portale na mapie " + starMap::name(map) + " nie odpowiadają.");
         return;
     }
     jump();
@@ -476,9 +600,10 @@ bool Autopilot::take(const std::function<bool(const Thing&)>& wanted, const Thin
     auto close = [&](const Thing& o) { return !around || std::hypot(o.x - around->x, o.y - around->y) < 560; }; // So the weapons still reach
     if (it && (!close(*it) || !wanted(*it))) { it = nullptr; box = 0; }
     const double TOO_NEAR = 300; // To a mine, there's enough of others
-    bool dangerous = it && nearMine(boxAt, boxAt, TOO_NEAR), late = it && now - boxSince > 25000; // Can't be reached or taken
+    bool dangerous = it && nearMine(boxAt, boxAt, TOO_NEAR), useless = it && boxClicks >= tries() && now - boxClicked > 1800;
+    bool late = it && (useless || now - boxSince > 25000); // Can't be reached or taken
     if (dangerous || late) {
-        ignored[box] = now + 60000;
+        ignored[box] = now + (useless ? 300000 : 60000);
         box = 0;
         it = nullptr;
         if (late) cantTake();
@@ -498,12 +623,13 @@ bool Autopilot::take(const std::function<bool(const Thing&)>& wanted, const Thin
         boxAt = {it->x, it->y};
         boxSince = now;
         boxClicked = 0;
+        boxClicks = 0;
     }
     if (boxClicked && now - boxClicked < 1800) return true; // Flies there by itself and takes it
     // After the click it flies there straight, so first to where no mine is between
     if (nearMine({me.x, me.y}, boxAt, 230)) return fly(boxAt.x, boxAt.y, true), true;
     switch (ship.touch(world, box)) {
-        case CLICKED: boxClicked = now; break;
+        case CLICKED: boxClicked = now; boxClicks++; break;
         case FAR_AWAY: fly(boxAt.x, boxAt.y, true); break;
         case COVERED: { // By a ship passing by, or by something that lies on it. Another one first, then this one again.
             auto& c = hidden[box];

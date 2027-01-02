@@ -27,12 +27,32 @@ struct Thing {
     int clickRadius = 0; // 0 if it can't be clicked
     int attacks = 0;    // Id of the ship it's shooting at, 0 if none
     bool taken = false; // The game shows it gray: it belongs to another player
+    bool hidden = false; // Others can't see it
     std::vector<double> info; // Raw numbers of the label, to tell npcs from players
 };
 
 struct GameWindow { // Of the game itself, like its minimap
     bool open = false;
     double x = 0, y = 0, width = 0, height = 0; // Pixels in the window of the game
+};
+
+// The CPU that makes the ship invisible. It's used with the key of its place on the quick bars.
+struct Cloak {
+    bool known = false; // Whether the game's items could be read
+    int key = 0;        // 0 when it isn't on them
+    double left = 0;    // How often it can still be used
+    bool ready = false;
+};
+
+// What the game shows after the ship was destroyed
+struct Wreck {
+    enum { BASE = 1, GATE = 2, BASE_FULL = 6 }; // The game's numbers for the ways to repair it. There are more, like for a free Phoenix instead of the ship.
+    struct Repair { int kind = 0; double cost = 0; bool affordable = false; int wait = 0; }; // wait: seconds until it can be chosen
+    bool open = false;
+    double x = 0, y = 0; // Of its window
+    std::vector<Repair> repairs; // As they are shown, from the left
+    int chosen = -1;
+    std::string by; // Who destroyed it
 };
 
 struct World {
@@ -53,7 +73,11 @@ public:
     explicit WorldReader(int pilot, HANDLE process = GetCurrentProcess()) : process(process), pilot(pilot), belongings(pilot, process) {}
     // False while there is no map, like when loading or jumping. The windows are read also then.
     bool read(World& world);
+    void lookAgain() { windowsDoubted = true; } // The windows may be somewhere else by now. With the next read, but not more often than each 5 seconds.
+    void collect(std::vector<uint64_t>& all); // Everything that looks like what it reads, wherever it is
     void read(Missions& missions); // Finding them takes half a second, after that it's quick
+    void read(Cloak& cloak);       // The same
+    void read(Wreck& wreck);
 
 private:
     template <class T> bool get(uint64_t at, T& out) const { return ReadProcessMemory(process, (void*) at, &out, sizeof out, nullptr) != 0; }
@@ -66,6 +90,7 @@ private:
     bool isMap(uint64_t object);
     bool isWindow(uint64_t object);
     void findWindows();
+    std::map<std::string, uint64_t> readWindowTable(uint64_t key);
     void readWindows(World& world);
     bool readMinimap(uint64_t shown, double x, double y, int depth, GameWindow& out);
     uint64_t findMap();
@@ -77,7 +102,11 @@ private:
     BelongingsReader belongings;
     uint64_t map = 0;
     std::map<std::string, uint64_t> windows;
-    ULONGLONG mapLooked = 0, windowsLooked = 0, belongingsLooked = 0;
+    uint64_t windowKey = 0; // Where one of their names is in the game's table
+    bool windowsDoubted = false;
+    std::vector<uint64_t>* all = nullptr; // Set while it collects
+    bool isLeft(uint64_t address); // Of a closed game
+    ULONGLONG mapLooked = 0, windowsLooked = 0, tableRead = 0, belongingsLooked = 0;
     std::unordered_map<uint64_t, std::string> kinds; // By vtable
     std::unordered_map<uint64_t, Wall> walls;        // By address. They don't move. An empty one for a zone that isn't a wall.
     int wallsOf = 0;                                 // The map they are on
@@ -87,20 +116,30 @@ private:
     std::vector<uint64_t> items(uint64_t array) const;
     Task task(uint64_t condition, int depth);
     Mission mission(uint64_t quest);
-    uint64_t findMissions();
+    std::map<std::string, uint64_t> findParts(const std::vector<std::string>& names);
     uint64_t findDeskWindow(double& x, double& y);
     void readDesk(uint64_t shown, double x, double y, int depth, bool visible, MissionDesk& desk, uint64_t& list);
     uint64_t quests = 0;
     int partsSeen = 0;
     ULONGLONG questsLooked = 0;
+
+    // hero_reader.cpp
+    std::vector<uint64_t> vector(uint64_t v) const;
+    uint64_t findWreck();
+    uint64_t bars = 0, wreckScreen = 0;
+    ULONGLONG barsLooked = 0, wreckLooked = 0;
 };
+
+// To be called when no game is running, before the next one starts. Takes a second or two.
+void rememberClosedGame(int pilot);
 
 // For more than one thread. What was found in the memory is found for all.
 class SharedReader {
 public:
     explicit SharedReader(int pilot, HANDLE process = GetCurrentProcess()) : reader(pilot, process) {}
     bool read(World& world) { std::lock_guard<std::mutex> g(lock); return reader.read(world); }
-    void read(Missions& missions) { std::lock_guard<std::mutex> g(lock); reader.read(missions); }
+    template <class T> void read(T& what) { std::lock_guard<std::mutex> g(lock); reader.read(what); }
+    void lookAgain() { std::lock_guard<std::mutex> g(lock); reader.lookAgain(); }
 private:
     std::mutex lock;
     WorldReader reader;

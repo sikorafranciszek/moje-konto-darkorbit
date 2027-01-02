@@ -16,7 +16,7 @@ class BelongingsReader {
 public:
     explicit BelongingsReader(int pilot, HANDLE process = GetCurrentProcess()) : pilot(pilot), process(process) {}
     bool read(Belongings& out); // Quick, false until find() gave true or when the game moved it
-    bool find();                // Goes through all the memory, takes a second or two
+    bool find(std::vector<uint64_t>* all = nullptr); // Goes through all the memory, takes a second or two. With a list it only fills that.
     bool cargo(double& has, double& most); // The same as with read()
 private:
     template <class T> bool get(uint64_t at, T& out) const;

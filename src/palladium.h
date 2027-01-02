@@ -28,7 +28,8 @@ private:
     void cantTake() override;
     bool covered() const override { return world.open("ore_trade"); }
     void uncover() override;
-    bool worksHere() const override { return map == FIELD; }
+    bool isFull() const { return world.maxCargo > 0 && world.cargo >= world.maxCargo - 0.5; }
+    bool defends() const override { return map == FIELD && !selling && !isFull(); } // Going to sell or to collect it isn't there to fight
     bool pickUpNear(const Thing& npc) override { return map == FIELD && world.cargo < world.maxCargo - 0.5 && takeOre(&npc); } // While fighting
     double runBelow() const override { return settings.runBelow; }
     double goOnAbove() const override { return settings.goOnAbove; }

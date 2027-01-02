@@ -1,0 +1,31 @@
+# Windows 11 in a virtual machine inside a container. Only for the tests, no account is used in it.
+# Windows itself comes from Microsoft: the evaluation version, which works for 90 days. After that: docker compose down -v, and it's installed again.
+name: mydo-tests
+services:
+  windows:
+    image: dockurr/windows:6.06
+    container_name: mydo-tests-windows
+    environment:
+      VERSION: "11l"
+      REGION: "pl-PL"
+      KEYBOARD: "pl-PL"
+      CPU_CORES: "6"
+      RAM_SIZE: "8G"
+      DISK_SIZE: "48G"
+      WIDTH: "1920"
+      HEIGHT: "1080"
+    devices:
+      - /dev/kvm
+      - /dev/net/tun
+    cap_add:
+      - NET_ADMIN
+    ports:
+      - "127.0.0.1:8006:8006" # Its screen in a browser, only from this computer
+    volumes:
+      - disk:/storage
+      - ./oem:/oem
+      - ../../out/docker:/shared
+    restart: "no"
+    stop_grace_period: 2m
+volumes:
+  disk:

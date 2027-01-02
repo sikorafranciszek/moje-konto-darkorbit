@@ -1,4 +1,5 @@
 #include "world.h"
+#include "leftovers.h"
 #include "search.h"
 #include <algorithm>
 #include <mutex>
@@ -12,7 +13,7 @@ namespace at {
     constexpr int ID = 0x38, POSITION = 0x40, X = 0x20, Y = 0x28;
     constexpr int SHIP_HEALTH = 0xC0, SHIP_MOVE = 0xF0, SHIP_LABEL = 0x100;
     constexpr int MOVE_GOAL = 0x68, CLICK_RADIUS = 0x28, CLICK_SCREEN = 0x78, CLICK_ENABLED = 0x40, ATTACKER_VICTIM = 0x48, TARGET_LOCK = 0x30;
-    constexpr int MOVE_SPEED = 0x50, LABEL_NAME = 0x40;
+    constexpr int MOVE_SPEED = 0x50, LABEL_NAME = 0x40, SHIP_HIDDEN = 0xA8, BOOLEAN = 0x20;
     constexpr int PARTS = 0x30, PATTERN = 0x40; // The first part is how it's drawn
     constexpr int WINDOW_INFO = 496, WINDOW_PLACE = 72, PLACE_X = 88, PLACE_Y = 92, INFO_OPEN = 32, INFO_SIZE = 80; // Places in 1/20 of a pixel
     // Flash's own record of something displayed: its first child, the next one beside it, whose it is, and the place as above
@@ -97,12 +98,35 @@ uint64_t WorldReader::findMap() {
     uint64_t best = 0;
     int32_t most = -1;
     for (uint64_t c : candidates) {
-        if (!isMap(c)) continue;
+        if (!isMap(c) || isLeft(c)) continue;
         int32_t count = 0; // An old map may still be around, but it's empty
         get(pointer(c + at::MAP_OBJECTS) + at::VECTOR_SIZE, count);
         if (count > most) { most = count; best = c; }
     }
     return best;
+}
+
+// ---- What a closed game left
+
+bool WorldReader::isLeft(uint64_t address) {
+    if (all) { all->push_back(address); return true; }
+    return leftovers::is(process, address);
+}
+
+void WorldReader::collect(std::vector<uint64_t>& found) {
+    all = &found;
+    findMap();
+    findWindows();
+    findParts({"QuestProxy", "ItemsControlMenuProxy"});
+    findWreck();
+    belongings.find(&found);
+    all = nullptr;
+}
+
+void rememberClosedGame(int pilot) {
+    std::vector<uint64_t> all;
+    WorldReader(pilot).collect(all);
+    leftovers::set(all);
 }
 
 // ---- The game's windows
@@ -115,6 +139,7 @@ bool WorldReader::isWindow(uint64_t object) {
 // The game keeps them in a table by name. One of the names is found first, then where it's used as a key, and the others are around it.
 void WorldReader::findWindows() {
     windows.clear();
+    windowKey = 0;
     std::mutex lock;
     std::vector<uint64_t> names, keys;
     searchMemory(process, [&](uint64_t base, const uint64_t* d, size_t n) {
@@ -132,17 +157,25 @@ void WorldReader::findWindows() {
                 keys.push_back(base + k * 8);
             }
     });
+    // When the game made a larger table a smaller one may still be there
     for (uint64_t key : keys) {
-        uint64_t object = pointer(key + 8);
-        if (!isWindow(object)) continue;
-        for (int i = -256; i <= 256; i++) {
-            uint64_t name = 0, value = 0;
-            if (!get(key + i * 16LL, name) || !get(key + i * 16LL + 8, value) || (name & 7) != 2 || (value & 7) != 1 || !isWindow(value & ~7ULL)) continue;
-            std::string text = string(name & ~7ULL);
-            if (!text.empty()) windows[text] = value & ~7ULL;
-        }
-        return;
+        auto found = readWindowTable(key);
+        if (found.empty() || isLeft(key)) continue;
+        if (found.size() > windows.size()) { windows = std::move(found); windowKey = key; }
     }
+    tableRead = GetTickCount64();
+}
+
+std::map<std::string, uint64_t> WorldReader::readWindowTable(uint64_t key) {
+    std::map<std::string, uint64_t> found;
+    if (!key || !isWindow(pointer(key + 8))) return found;
+    for (int i = -256; i <= 256; i++) {
+        uint64_t name = 0, value = 0;
+        if (!get(key + i * 16LL, name) || !get(key + i * 16LL + 8, value) || (name & 7) != 2 || (value & 7) != 1 || !isWindow(value & ~7ULL)) continue;
+        std::string text = string(name & ~7ULL);
+        if (!text.empty()) found[text] = value & ~7ULL;
+    }
+    return found;
 }
 
 bool WorldReader::readMinimap(uint64_t shown, double x, double y, int depth, GameWindow& out) {
@@ -170,9 +203,15 @@ bool WorldReader::readMinimap(uint64_t shown, double x, double y, int depth, Gam
 
 void WorldReader::readWindows(World& world) {
     auto trade = windows.find("ore_trade");
-    if ((trade == windows.end() || !isWindow(trade->second)) && GetTickCount64() - windowsLooked > 15000) {
+    ULONGLONG now = GetTickCount64();
+    bool missing = trade == windows.end() || !isWindow(trade->second);
+    if ((missing && now - windowsLooked > 15000) || (windowsDoubted && now - windowsLooked > 5000)) {
         findWindows();
         windowsLooked = GetTickCount64();
+        windowsDoubted = false;
+    } else if (now - tableRead > 2000) { // The game makes some windows only when it shows them for the first time, like the one about a lost connection
+        tableRead = now;
+        for (auto& [name, object] : readWindowTable(windowKey)) windows[name] = object;
     }
     for (auto& [name, object] : windows) {
         if (!isWindow(object)) continue;
@@ -233,6 +272,11 @@ Thing WorldReader::object(uint64_t address) {
             uint64_t value = pointer(text + slot);
             if (kind(value) == "BindableInt") o.info.push_back(number(value));
         }
+    }
+    if (uint64_t hidden = pointer(address + at::SHIP_HIDDEN); o.kind == "Ship" && kind(hidden) == "BindableBoolean") {
+        int32_t value = 0;
+        get(hidden + at::BOOLEAN, value);
+        o.hidden = value == 1;
     }
     if (kind(pointer(address + at::SHIP_HEALTH)) == "HPTrait") {
         uint64_t health = pointer(address + at::SHIP_HEALTH);

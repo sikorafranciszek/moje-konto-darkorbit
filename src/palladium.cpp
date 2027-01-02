@@ -18,7 +18,7 @@ void Palladium::entered() {
 }
 
 void Palladium::work() {
-    if (world.maxCargo > 0 && world.cargo >= world.maxCargo - 0.5) selling = true;
+    if (isFull()) selling = true;
     if (selling) return sell();
     if (covered()) return uncover(); // Left open
     if (map != FIELD) return travel(FIELD);

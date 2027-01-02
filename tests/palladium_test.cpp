@@ -24,8 +24,12 @@ public:
     int nextId = 1000, keys = 0, reconnects = 0, sales = 0, jumps = 0, clicksOnPlayers = 0;
     std::vector<int> visited;
     double hitting = 0; // Health lost in a second
+    double bite = 0;    // And by each npc that shoots at it and is near
     std::mt19937 random{5};
     ULONGLONG loadedAt = 0;
+    // The connection is gone, but the map stays on the screen and the ship stands. The message only shows up in the memory after looking for it again.
+    bool silent = false, message = true, looked = false, deadGates = false, deadButton = false;
+    int looks = 0;
 
     MadeUp() { visited.push_back(map); }
     void fill() { ore.clear(); if (map == 93) for (int i = 0; i < 40; i++) add(); }
@@ -34,6 +38,7 @@ public:
     void go(int to) { int from = map; if (hitting) healthThen = hp; map = to; jumps++; visited.push_back(to); x = to == 91 ? 36800 : to == 93 ? 33900 : 10000; y = to == 91 ? 20600 : to == 93 ? 2500 : 7000; for (auto& g : starMap::gates(to)) if (g.to == from) { x = g.x; y = g.y; } goalX = goalY = 0; loadedAt = time + 2500; players.clear(); npcs.clear(); mines.clear(); selected = shooting = 0; hitting = 0; fill(); }
     void pass(int ms) {
         time += ms;
+        if (silent) return;
         double wasX = x, wasY = y;
         if (goalX || goalY) { double d = std::hypot(goalX - x, goalY - y), step = speed * ms / 1000; if (d <= step) { x = goalX; y = goalY; goalX = goalY = 0; } else { x += (goalX - x) / d * step; y += (goalY - y) / d * step; } }
         if (map == 91 && walls) for (auto& w : WALLS_51) if (x > w.left - 10 && x < w.right + 10 && y > w.top - 10 && y < w.bottom + 10) { x = wasX; y = wasY; goalX = goalY = 0; bumps++; break; }
@@ -43,18 +48,19 @@ public:
         }
         if (map == 93 && walls) for (auto& w : WALLS_53) if (x > w.left - 10 && x < w.right + 10 && y > w.top - 10 && y < w.bottom + 10) { x = wasX; y = wasY; goalX = goalY = 0; bumps++; break; }
         for (size_t i = 0; i < mines.size(); i++) { double d = std::hypot(mines[i].x - x, mines[i].y - y); least = std::min(least, d); if (d < 200) { blasts++; hp -= 200; mines.erase(mines.begin() + i); break; } }
-        hp = hitting ? std::max(0.0, hp - hitting * ms / 1000) : std::min(1000.0, hp + 60.0 * ms / 1000);
+        double loses = hitting; for (auto& n : npcs) if (n.attacks == id && std::hypot(n.x - x, n.y - y) < 700) loses += bite;
+        hp = loses ? std::max(0.0, hp - loses * ms / 1000) : std::min(1000.0, hp + 60.0 * ms / 1000);
         for (size_t i = 0; i < ore.size(); i++) if (ore[i].taken && std::hypot(ore[i].x - x, ore[i].y - y) < 40 && cargo + 15 <= 300) { cargo += 15; ore.erase(ore.begin() + i); add(); break; }
     }
     bool read(World& w) override {
         w = {};
         w.windows["ore_trade"] = {trade, 100, 80, 725, 240};
-        w.windows["lost_connection"] = {disconnected, 300, 300, 300, 200};
+        w.windows["lost_connection"] = {disconnected || (silent && message && looked), 300, 300, 300, 200};
         w.windows["minimap"] = {true, 1000, 600, 238, 180};
         if (disconnected || time < loadedAt) return false;
         if (map == 91 && walls) w.walls = WALLS_51;
         w.map = map; w.width = map == 93 || map == 91 || map == 16 || map == 29 ? 42000 : 21000; w.height = w.width == 42000 ? 26200 : 13500;
-        Thing me; me.id = id; me.kind = "Ship"; me.x = x; me.y = y; me.hp = hp; me.maxHp = 1000; me.goalX = goalX; me.goalY = goalY; me.info = {0, 0, 1, 5}; me.clickRadius = 70;
+        Thing me; me.id = id; me.kind = "Ship"; me.x = x; me.y = y; me.hp = hp; me.maxHp = 1000; me.goalX = goalX; me.goalY = goalY; me.speed = speed; me.info = {0, 0, 1, 5}; me.clickRadius = 70;
         w.things.push_back(me);
         for (auto& o : ore) if (std::hypot(o.x - x, o.y - y) < 2000) w.things.push_back(o);
         for (auto& m : mines) if (std::hypot(m.x - x, m.y - y) < seesMines) w.things.push_back(m);
@@ -80,7 +86,7 @@ public:
     void key(int code) override {
         keys++;
         if (code == VK_CONTROL) { if (shooting) stops++; shooting = shooting ? 0 : selected; return; }
-        if (code != 'J') return;
+        if (code != 'J' || deadGates || silent) return;
         int n = 0;
         for (auto& g : starMap::gates(map)) { n++; if (std::hypot(g.x - x, g.y - y) < 300 && !(wrongGates && map == 93 && n != 1)) return go(g.to); } // Only one of the three is for us
     }
@@ -89,7 +95,8 @@ public:
         if (std::fabs(px - 705) < 30 && std::fabs(py - 255) < 20) { if (cargo > 0) sales++; cargo = 0; }
         if (std::fabs(px - 108) < 8 && std::fabs(py - 88) < 8) trade = false;
     }
-    void reconnect() override { reconnects++; disconnected = false; loadedAt = time + 4000; }
+    void lookAgain() override { looks++; looked = true; }
+    void reconnect() override { reconnects++; if (deadButton) return; disconnected = silent = looked = false; loadedAt = time + 4000; }
     ULONGLONG now() override { return time; }
     void play(Palladium& bot, double seconds) { for (ULONGLONG end = time + (ULONGLONG) (seconds * 1000); time < end && bot.finished.empty();) { bot.tick(); pass(200); } }
 };
@@ -120,6 +127,40 @@ static Thing npc(int id, const char* name, double x, double y, int attacks) { Th
 
 static Thing mine(int id, double x, double y) { Thing t; t.id = id; t.kind = "MineCommon"; t.look = "mine_5"; t.x = x; t.y = y; return t; }
 
+static std::vector<Thing> flock(const MadeUp& g, int id) { return {npc(id, "-=[ Lordakia ]=-", g.x + 500, g.y, g.id), npc(id + 1, "-=[ Saimon ]=-", g.x - 500, g.y, g.id)}; }
+
+// Flying to another map it leaves those that shoot alone: it's there to get somewhere, not to fight
+static void passesBy() {
+    Spot gate{0, 0};
+    for (auto& e : starMap::gates(29)) if (e.to == 91) gate = {e.x, e.y};
+    {
+        MadeUp g; g.x = 20000; g.y = 16000; g.npcs = flock(g, 801); Palladium b(g, g.id, {});
+        double straight = std::hypot(gate.x - g.x, gate.y - g.y) / g.speed; ULONGLONG from = g.time; bool fought = false;
+        while (g.map == 29 && g.time - from < 200000) { b.tick(); fought = fought || b.target || g.selected || g.shooting; g.pass(200); }
+        double took = (g.time - from) / 1000.0;
+        char t[160]; sprintf_s(t, "flies past npcs that shoot: %.0f s to the gate, %.0f s without them, %d destroyed", took, straight, g.killed); check(t, g.map == 91 && !fought && !g.killed && took < straight + 6);
+    }
+    {
+        MadeUp g; g.map = 93; g.x = 20000; g.y = 21000; g.visited = {93}; g.fill(); Palladium b(g, g.id, {}); g.play(b, 5);
+        g.npcs = {npc(810, "-=[ Interceptor ]=-", g.x + 500, g.y, g.id)}; g.npcs[0].hp = g.npcs[0].maxHp = 200000; g.play(b, 8); bool fought = g.shooting == 810;
+        g.cargo = 300; g.play(b, 1); bool leaves = !b.target; g.npcs.push_back(npc(811, "-=[ Barracuda ]=-", g.x + 300, g.y, g.id)); bool again = false;
+        for (int i = 0; i < 600 && g.map == 93; i++) { b.tick(); again = again || b.target || g.selected == 811; g.pass(200); }
+        check("with a full cargo it leaves a fight and flies off to sell", fought && leaves && !again && g.map == 16);
+    }
+    {
+        double flight = std::hypot(gate.x - 20000, gate.y - 16000) / 500; MadeUp g; g.x = 20000; g.y = 16000; g.npcs = flock(g, 820); g.bite = 1000 * 0.7 / flight / 2; Palladium b(g, g.id, {});
+        bool fought = false; double least = 1000, gone = 0;
+        for (int i = 0; i < 6000 && g.map != 93 && b.finished.empty(); i++) { b.tick(); fought = fought || b.target || g.shooting; least = std::min(least, g.hp); g.pass(200); if (g.map == 91) gone = g.hp; }
+        char t[200]; sprintf_s(t, "beaten on its way it still goes to the gate it wants and repairs on the next map: least %.0f of 1000, leaves that with %.0f, %d jumps", least, gone, g.jumps); check(t, !fought && least > 100 && least < 500 && gone > 850 && g.visited == std::vector<int>{29, 91, 92, 93});
+    }
+    {
+        MadeUp g; g.map = 17; g.x = 19000; g.y = 6000; g.visited = {17}; g.bite = 30; Palladium b(g, g.id, {}); int seen = -1; ULONGLONG from = g.time;
+        while (g.map != 93 && g.time - from < 1500000 && b.finished.empty()) { if (g.map == 17 && seen != g.jumps && g.time > g.loadedAt + 3000) { seen = g.jumps; g.npcs = flock(g, 830 + g.jumps * 2); for (auto& n : g.npcs) n.hp = n.maxHp = 20000; } g.play(b, 0.2); }
+        int back = (int) std::count(g.visited.begin(), g.visited.end(), 16);
+        char t[200]; sprintf_s(t, "those that beat it back again and again are fought in the end: %d times back, %d destroyed, there after %.0f s", back, g.killed, (g.time - from) / 1000.0); check(t, g.map == 93 && back >= 1 && back <= 2 && g.killed == 2);
+    }
+}
+
 static void mines() {
     {
         auto way = findWay({}, 42000, 26200, {10000, 10000}, {20000, 10000}, 260, {{14700, 9700, 15300, 10300}});
@@ -147,6 +188,36 @@ static void mines() {
         MadeUp g; g.map = 93; g.x = 20000; g.y = 20000; g.fill(); Palladium b(g, g.id, {}); g.play(b, 5);
         g.npcs = {npc(701, "-=[ Interceptor ]=-", g.x + 200, g.y, g.id), npc(702, "-=[ Barracuda ]=-", g.x + 500, g.y, g.id)}; g.unhurt = 701; g.play(b, 30);
         check("when one can't be hurt it shoots at another", g.killed == 1 && g.npcs.size() == 1);
+    }
+}
+
+// As on 31 December 2026: the ship stood at a gate on 4-4 with a full cargo for half an hour, and the bot went on as if it was flying
+static void lostSilently() {
+    char t[200];
+    auto until = [](MadeUp& g, Palladium& b, double seconds, auto done) { ULONGLONG from = g.time; while (!done() && g.time - from < seconds * 1000) { b.tick(); g.pass(200); } return (g.time - from) / 1000.0; };
+    {
+        MadeUp g; g.map = 16; g.x = 26000; g.y = 5000; g.cargo = 300; Palladium b(g, g.id, {}); g.play(b, 3); g.silent = true;
+        double after = until(g, b, 300, [&] { return g.reconnects > 0; });
+        sprintf_s(t, "notices a lost connection when the ship doesn't move any more, connects again after %.0f s", after); check(t, g.reconnects == 1 && after < 30);
+        g.play(b, 200); check("and then sells: " + b.status, b.finished.empty() && b.trips == 1);
+    }
+    {
+        MadeUp g; g.map = 16; g.x = 26000; g.y = 5000; g.cargo = 300; Palladium b(g, g.id, {}); g.play(b, 3); g.silent = g.deadButton = true; double after = until(g, b, 300, [&] { return !b.finished.empty(); });
+        sprintf_s(t, "when the button doesn't help the game is loaded again, after %.0f s: ", after); check(t + b.finished, b.again && after < 90 && g.reconnects >= 2);
+    }
+    {
+        MadeUp g; g.map = 16; g.x = 26000; g.y = 5000; g.cargo = 300; g.message = false; Palladium b(g, g.id, {}); g.play(b, 3); g.silent = true; double after = until(g, b, 300, [&] { return !b.finished.empty(); });
+        sprintf_s(t, "also when the game says nothing, after %.0f s: ", after); check(t + b.finished, b.again && after < 90 && !g.reconnects);
+    }
+    {
+        MadeUp g; g.map = 16; g.x = 27300; g.y = 1900; g.cargo = 300; g.deadGates = true; Palladium b(g, g.id, {}); double after = until(g, b, 600, [&] { return !b.finished.empty(); });
+        sprintf_s(t, "when two gates don't answer the game is loaded again, after %.0f s: ", after); check(t + b.finished, b.again && after < 120);
+        Palladium c(g, g.id, {}); c.loads = 1; after = until(g, c, 900, [&] { return !c.finished.empty(); });
+        sprintf_s(t, "when that didn't help it tries all of them and stops, after %.0f s: ", after); check(t + c.finished, !c.again && after > 150 && after < 600);
+    }
+    {
+        MadeUp g; g.map = 16; g.x = 26000; g.y = 5000; g.cargo = 300; g.message = false; Palladium b(g, g.id, {}); b.loads = 3; g.play(b, 3); g.silent = true; double after = until(g, b, 900, [&] { return !b.finished.empty(); });
+        sprintf_s(t, "not for ever: "); check(t + b.finished, !b.again && !b.finished.empty() && after < 300);
     }
 }
 
@@ -181,7 +252,7 @@ int main() {
         check("goes on next to a player of another company who does nothing", b.collected > before && g.map == 93);
         g.players = {player(902, g.x + 900, g.y, 3)}; g.players[0].attacks = g.id; g.play(b, 6);
         check("goes on also when that one shoots, while there's health: " + b.status, b.status.rfind("Uciekam", 0) != 0 && g.map == 93);
-        g.hitting = 30; before = g.jumps; double ran = 0; while (g.hp > 60 && !ran) { g.play(b, 0.2); if (b.status.rfind("Uciekam", 0) == 0) ran = g.hp; }
+        g.hitting = 30; before = g.jumps; double ran = 0; while (g.hp > 60 && !ran) { g.play(b, 0.2); if (b.status.rfind("Uciekam", 0) == 0 || b.status.rfind("Lecę dalej", 0) == 0) ran = g.hp; }
         check("runs only when it's been beaten, at " + std::to_string((int) ran) + " of 1000", ran > 300 && ran < 800);
         g.players.clear(); g.hitting = 0; g.play(b, 80); before = b.collected; g.play(b, 240); check("then goes on", b.collected > before);
     }
@@ -198,11 +269,6 @@ int main() {
         check("those that leave it alone are left alone", g.keys == keys && !g.selected);
         g.npcs = {npc(704, "-=[ Interceptor ]=-", g.x + 400, g.y, g.id)}; g.npcs[0].taken = true; g.play(b, 20);
         check("one that belongs to another player isn't touched", g.keys == keys && !g.selected);
-        {
-            MadeUp w; w.map = 29; w.x = 20000; w.y = 16000; w.npcs = {npc(801, "-=[ Lordakia ]=-", w.x + 500, w.y, w.id), npc(802, "-=[ Lordakia ]=-", w.x - 500, w.y, w.id)}; for (auto& n : w.npcs) n.hp = n.maxHp = 20000; Palladium p(w, w.id, {}); ULONGLONG done = 0; double lost = 0;
-            for (int i = 0; i < 400 && w.map == 29; i++) { p.tick(); w.pass(200); if (w.killed == 2 && !done) done = w.time; bool on = false; for (auto& e : starMap::gates(29)) on = on || std::hypot(w.goalX - e.x, w.goalY - e.y) < 400; if (done && !lost && on) lost = (w.time - done) / 1000.0; }
-            char t[160]; sprintf_s(t, "after a fight on its way it flies on at once, %.1f s later", lost); check(t, w.killed == 2 && lost > 0 && lost < 1.5);
-        }
         g.npcs = {npc(705, "-=[ Battleray ]=-", g.x + 400, g.y, g.id)}; g.play(b, 20); check("and a Battleray isn't fought", g.keys == keys);
         g.npcs = {npc(706, "-=[ Annihilator ]=-", g.x + 400, g.y, g.id)}; g.npcs[0].hp = g.npcs[0].maxHp = 400000; g.hitting = 12; g.play(b, 90);
         check("npcs that are too strong don't destroy it on its way to the gate: " + b.status, b.finished.empty() && g.hp > 100);
@@ -213,6 +279,8 @@ int main() {
     }
     { MadeUp g; g.map = 93; g.fill(); Palladium b(g, g.id, {}); g.play(b, 10); g.captcha = true; g.play(b, 5); int k = g.keys; double x = g.goalX; g.play(b, 5); check("a captcha stops it: " + b.finished, !b.finished.empty() && g.keys == k && g.goalX == x); }
     { MadeUp g; g.map = 93; g.fill(); Palladium b(g, g.id, {}); g.play(b, 10); g.disconnected = true; g.play(b, 60); check("connects again once", b.finished.empty() && g.reconnects == 1); for (int i = 0; i < 12 && b.finished.empty(); i++) { g.disconnected = true; g.play(b, 20); } check("but not for ever: " + b.finished, !b.finished.empty() && g.reconnects == 5); }
+    lostSilently();
+    passesBy();
     { MadeUp g; g.map = 92; g.other = 300; Palladium b(g, g.id, {}); g.play(b, 200); check("full of another ore: " + b.finished, !b.finished.empty() && b.trips == 0); }
     { MadeUp g; g.map = 93; g.fill(); Palladium b(g, g.id, {}); g.play(b, 5); g.hp = 0; g.hitting = 1; g.play(b, 5); check("destroyed: " + b.finished, !b.finished.empty()); }
     { MadeUp g; g.map = 1; Palladium b(g, g.id, {}); g.play(b, 900); check("finds the way from 1-1", std::count(g.visited.begin(), g.visited.end(), 93) > 0); }

@@ -13,11 +13,13 @@ struct Bot::Shared {
     std::mutex lock; // For what's below
     BotSettings settings;
     bool changed = false;
+    int loads = 0;
+    std::string why;
     // What the bot does, for the screen
     bool started = false;
     std::string status, finished;
-    bool missions = false;
-    double counts[3] = {}; // Palladium: collected, sold, trips. Missions: done, taken, ships destroyed.
+    BotSettings::Job job = BotSettings::PALLADIUM;
+    double counts[3] = {}; // Palladium: collected, sold, trips. Missions: done, taken, ships destroyed. Boxes: collected, how often it can still hide, destroyed.
     std::vector<MissionBot::Card> cards;
     int target = 0;
     ULONGLONG seconds = 0;
@@ -36,7 +38,7 @@ static std::string text(const std::string& s) { // For json. Bytes of utf-8 stay
 
 static std::string number(double v) { char t[40]; snprintf(t, sizeof t, "%.0f", std::isfinite(v) ? v : 0.0); return t; }
 
-enum Mark { GATE, NPC, FRIEND, ENEMY, PALLADIUM, BOX, STATION, STRANGER, MINE, CONTROL }; // An enemy shoots at us, a stranger is only of another company
+enum Mark { GATE, NPC, FRIEND, ENEMY, PALLADIUM, BOX, STATION, STRANGER, MINE, CONTROL, BONUS, SUN }; // An enemy shoots at us, a stranger is only of another company
 
 static std::string describe(const World& w, int pilot, Bot::Shared& s, bool walls) {
     std::lock_guard<std::mutex> g(s.lock);
@@ -45,6 +47,7 @@ static std::string describe(const World& w, int pilot, Bot::Shared& s, bool wall
     const Thing* me = w.find(pilot);
     if (me) {
         out += ",\"me\":[" + number(me->x) + "," + number(me->y) + "," + number(me->hp) + "," + number(me->maxHp) + "," + number(me->shield) + "," + number(me->maxShield) + "],\"speed\":" + number(me->speed) + ",\"name\":" + text(me->name);
+        if (me->hidden) out += ",\"hidden\":true";
         if (me->goalX || me->goalY) out += ",\"goal\":[" + number(me->goalX) + "," + number(me->goalY) + "]";
     }
     out += ",\"things\":[";
@@ -60,7 +63,11 @@ static std::string describe(const World& w, int pilot, Bot::Shared& s, bool wall
         else if (Palladium::isMine(t)) mark = MINE;
         else if (MissionBot::isMissionControl(t)) mark = CONTROL;
         else if (Palladium::isPalladium(t)) mark = PALLADIUM;
-        else if (t.kind == "Box") mark = BOX;
+        else if (t.kind == "Box") {
+            const CollectorSettings& b = s.settings.boxes;
+            auto which = s.settings.job == BotSettings::BOXES ? Collector::which(t) : Collector::NONE;
+            mark = (which == Collector::BONUS && b.bonus) || (which == Collector::OTHER && b.others) ? BONUS : which == Collector::SUN && b.sun ? SUN : BOX;
+        }
         else if (t.look.rfind("refinery", 0) == 0 || t.look.rfind("station_", 0) == 0 || t.look.rfind("headquarters", 0) == 0) mark = STATION;
         if (mark < 0) continue;
         out += (first ? "[" : ",[") + std::to_string(mark) + "," + number(t.x) + "," + number(t.y) + "," + std::to_string(t.id) + (name.empty() ? "" : "," + text(name)) + "]";
@@ -78,7 +85,7 @@ static std::string describe(const World& w, int pilot, Bot::Shared& s, bool wall
         out += "]";
     }
     if (s.started) {
-        out += ",\"finished\":" + text(s.finished) + ",\"status\":" + text(s.status) + ",\"missions\":" + (s.missions ? "true" : "false") + ",\"counts\":[" + number(s.counts[0]) + "," + number(s.counts[1]) + "," + number(s.counts[2]) + "]";
+        out += ",\"finished\":" + text(s.finished) + ",\"status\":" + text(s.status) + ",\"job\":" + std::to_string(s.job) + ",\"counts\":[" + number(s.counts[0]) + "," + number(s.counts[1]) + "," + number(s.counts[2]) + "]";
         if (s.on && s.target) out += ",\"target\":" + std::to_string(s.target);
         out += ",\"cards\":[";
         for (size_t i = 0; i < s.cards.size(); i++) {
@@ -95,32 +102,37 @@ static std::string describe(const World& w, int pilot, Bot::Shared& s, bool wall
 }
 
 // The bot itself. A click or a look around takes it a moment, so what's on the screen comes from the other thread.
-static void fly(std::shared_ptr<Bot::Shared> s, HWND flash, int pilot, std::function<void(std::string)> stopped) {
+static void fly(std::shared_ptr<Bot::Shared> s, HWND flash, int pilot, Bot::Stopped stopped) {
     Pilot ship(flash, pilot, s->reader);
     std::unique_ptr<Autopilot> bot;
     Palladium* palladium = nullptr;
     MissionBot* missions = nullptr;
+    Collector* boxes = nullptr;
     ULONGLONG worked = 0, last = 0;
     for (; !s->end && IsWindow(flash); Sleep(!s->on ? 100 : bot && bot->hurries() ? 40 : 150)) {
         ULONGLONG now = GetTickCount64();
         if (s->fresh.exchange(false)) {
             std::lock_guard<std::mutex> g(s->lock);
-            auto log = [s](const std::string& line) {
+            auto add = [s](const std::string& line) {
                 SYSTEMTIME t;
                 GetLocalTime(&t);
                 char time[16];
                 snprintf(time, sizeof time, "%02d:%02d ", t.wHour, t.wMinute);
-                std::lock_guard<std::mutex> g(s->lock);
                 s->news.push_front(time + line);
                 if (s->news.size() > 40) s->news.pop_back();
             };
+            auto log = [s, add](const std::string& line) { std::lock_guard<std::mutex> g(s->lock); add(line); };
             palladium = nullptr;
             missions = nullptr;
-            s->missions = s->settings.missions;
-            if (s->missions) bot.reset(missions = new MissionBot(ship, pilot, s->settings.forMissions(), log));
+            boxes = nullptr;
+            s->job = s->settings.job;
+            if (s->job == BotSettings::BOXES) bot.reset(boxes = new Collector(ship, pilot, s->settings.forBoxes(), log));
+            else if (s->job == BotSettings::MISSIONS) bot.reset(missions = new MissionBot(ship, pilot, s->settings.forMissions(), log));
             else bot.reset(palladium = new Palladium(ship, pilot, s->settings.palladium, log));
             s->cards.clear();
             s->news.clear();
+            bot->loads = s->loads;
+            if (s->loads) add("Gra wczytana od nowa. " + s->why);
             s->started = true;
             worked = 0;
             last = now;
@@ -130,6 +142,7 @@ static void fly(std::shared_ptr<Bot::Shared> s, HWND flash, int pilot, std::func
                 std::lock_guard<std::mutex> g(s->lock);
                 if (s->changed && palladium) palladium->settings = s->settings.palladium;
                 if (s->changed && missions) missions->settings = s->settings.forMissions();
+                if (s->changed && boxes) boxes->settings = s->settings.forBoxes();
                 s->changed = false;
             }
             bot->tick();
@@ -142,10 +155,11 @@ static void fly(std::shared_ptr<Bot::Shared> s, HWND flash, int pilot, std::func
                 s->target = bot->target;
                 if (palladium) { s->counts[0] = palladium->collected; s->counts[1] = palladium->sold; s->counts[2] = palladium->trips; }
                 if (missions) { s->counts[0] = missions->completed; s->counts[1] = missions->accepted; s->counts[2] = missions->kills; s->cards = missions->cards; }
+                if (boxes) { s->counts[0] = boxes->collected; s->counts[1] = boxes->cloaks; s->counts[2] = boxes->deaths; }
                 s->seconds = worked / 1000;
                 s->way = bot->way;
             }
-            if (ended && s->on.exchange(false)) stopped(bot->finished);
+            if (ended && s->on.exchange(false)) stopped(bot->finished, bot->again);
         }
         last = now;
     }
@@ -171,7 +185,7 @@ static void show(std::shared_ptr<Bot::Shared> s, HWND flash, int pilot, std::fun
     }
 }
 
-Bot::Bot(HWND flash, int pilot, std::function<void(BotNews)> tell, std::function<void(std::string)> stopped)
+Bot::Bot(HWND flash, int pilot, std::function<void(BotNews)> tell, Stopped stopped)
         : shared(std::make_shared<Shared>(pilot)), on(shared->on) {
     for (auto* work : {new std::function<void()>([s = shared, flash, pilot, stopped] { fly(s, flash, pilot, stopped); }), new std::function<void()>([s = shared, flash, pilot, tell] { show(s, flash, pilot, tell); })})
         std::thread([work] {
@@ -183,9 +197,11 @@ Bot::Bot(HWND flash, int pilot, std::function<void(BotNews)> tell, std::function
 
 Bot::~Bot() { shared->end = true; }
 
-void Bot::start(const BotSettings& settings) {
+void Bot::start(const BotSettings& settings, int loads, const std::string& why) {
     std::lock_guard<std::mutex> g(shared->lock);
     shared->settings = settings;
+    shared->loads = loads;
+    shared->why = why;
     shared->status = "Zaczynam";
     shared->finished.clear();
     shared->fresh = true;
@@ -203,13 +219,18 @@ void Bot::change(const BotSettings& settings) {
 BotSettings readBotSettings(const std::string& text) {
     BotSettings all;
     PalladiumSettings &s = all.palladium, usual;
-    int missions = 0, take = 1, foreign = 0, extra = 0;
-    if (sscanf_s(text.c_str(), "%lf %lf %lf %lf %lf %d %d %d %d", &s.left, &s.top, &s.right, &s.bottom, &s.runBelow, &missions, &take, &foreign, &extra) < 4) return {};
+    int job = 0, take = 1, foreign = 0, extra = 0, map = 0, bonus = 1, sun = 1, others = 0, hide = 1;
+    if (sscanf_s(text.c_str(), "%lf %lf %lf %lf %lf %d %d %d %d %d %d %d %d %d", &s.left, &s.top, &s.right, &s.bottom, &s.runBelow, &job, &take, &foreign, &extra, &map, &bonus, &sun, &others, &hide) < 4) return {};
     bool good = s.left >= 0 && s.top >= 0 && s.right <= 1 && s.bottom <= 1 && s.right - s.left >= 0.03 && s.bottom - s.top >= 0.03;
     if (!good) { s.left = usual.left; s.top = usual.top; s.right = usual.right; s.bottom = usual.bottom; }
     if (!(s.runBelow >= 0.1 && s.runBelow <= 0.85)) s.runBelow = usual.runBelow;
     all.extra = extra == 1;
-    all.missions = missions == 1 && all.extra;
+    all.job = job == 2 ? BotSettings::BOXES : job == 1 && all.extra ? BotSettings::MISSIONS : BotSettings::PALLADIUM;
+    if (map > 0 && !starMap::gates(map).empty()) all.boxes.map = map;
+    all.boxes.bonus = bonus != 0;
+    all.boxes.sun = sun != 0;
+    all.boxes.others = others == 1;
+    all.boxes.hide = hide != 0;
     all.take = take != 0;
     all.foreign = foreign == 1;
     return all;
@@ -218,6 +239,6 @@ BotSettings readBotSettings(const std::string& text) {
 std::string write(const BotSettings& all) {
     const PalladiumSettings& s = all.palladium;
     char t[200];
-    snprintf(t, sizeof t, "%.4f %.4f %.4f %.4f %.2f %d %d %d %d", s.left, s.top, s.right, s.bottom, s.runBelow, all.missions, all.take, all.foreign, all.extra);
+    snprintf(t, sizeof t, "%.4f %.4f %.4f %.4f %.2f %d %d %d %d %d %d %d %d %d", s.left, s.top, s.right, s.bottom, s.runBelow, all.job, all.take, all.foreign, all.extra, all.boxes.map, all.boxes.bonus, all.boxes.sun, all.boxes.others, all.boxes.hide);
     return t;
 }

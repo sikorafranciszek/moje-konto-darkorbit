@@ -31,7 +31,7 @@ private:
     void look() override;
     bool covered() const override { return missions.desk.open; }
     void uncover() override { cutShort = true; leaveDesk(); }
-    bool worksHere() const override { return map == goalMap; }
+    bool worksHere() const { return map == goalMap; }
     bool tooStrong(const std::string& name) const override;
     bool isWanted(const std::string& name) const override;
     bool defends() const override { return worksHere(); } // On its way it doesn't stop for anyone

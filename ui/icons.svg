@@ -17,6 +17,10 @@
 <symbol id="i-loop" viewBox="0 0 24 24"><path d="M4 11a8 8 0 0 1 14-4.500L20 8.500M20 4v4.500h-4.500M20 13a8 8 0 0 1-14 4.500L4 15.500M4 20v-4.500h4.500"/></symbol>
 <symbol id="i-clock" viewBox="0 0 24 24"><path d="M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Z"/><path d="M12 7v5.300l3.500 2.200"/></symbol>
 <symbol id="i-hold" viewBox="0 0 24 24"><path d="m12 3 8 4.300v9.400L12 21l-8-4.300V7.300Z"/><path d="m4 7.300 8 4.400 8-4.400M12 11.700V21"/></symbol>
+<symbol id="i-crate" viewBox="0 0 24 24"><path d="m12 3 8 4.300v9.400L12 21l-8-4.300V7.300Z"/><path d="m4 7.300 8 4.400 8-4.400M12 11.700V21M8 5.200l8 4.300"/></symbol>
+<symbol id="i-sun" viewBox="0 0 24 24"><path d="M12 16.200a4.200 4.200 0 1 0 0-8.400 4.200 4.200 0 0 0 0 8.400ZM12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/></symbol>
+<symbol id="i-gift" viewBox="0 0 24 24"><path d="M4 9h16v4H4zM5.500 13v8h13v-8M12 9v12M12 9C9 9 7.500 7.800 7.500 6S10 3.500 12 9c2-5.500 4.500-4.800 4.500-3S15 9 12 9Z"/></symbol>
+<symbol id="i-hide" viewBox="0 0 24 24"><path d="M4 4.500 20 19.500M9.500 6.300C14.500 5 19 8 21.500 12c-.8 1.300-1.800 2.500-3 3.500M14.500 17.700C9.500 19 5 16 2.500 12c.8-1.300 1.800-2.500 3-3.500"/></symbol>
 <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 4.500 7.500 12l7.500 7.500"/></symbol>
 <symbol id="i-again" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.500-5.800L20 8.500M20 3.500v5h-5"/></symbol>
 <symbol id="i-find" viewBox="0 0 24 24"><path d="M10.500 17a6.500 6.500 0 1 0 0-13 6.500 6.500 0 0 0 0 13ZM15.300 15.300 20.500 20.500"/></symbol>

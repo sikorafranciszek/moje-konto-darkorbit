@@ -8,7 +8,8 @@ Nieoficjalny klient DarkOrbit na Windows, dawniej „Moje konto DarkOrbit”. W 
 - **strony konta**: hangar, sklep, Skylab, aukcje, bramki i resztę,
 - **licytowanie za kredyty**, które przebija stawki tuż przed końcem aukcji, do Twojego limitu,
 - **statystyki**: ile kredytów i uridium zarabiasz na godzinę,
-- **tryb palladium**: bot, który zbiera palladium na 5-3 i sprzedaje je na 5-2, także w tle.
+- **bota do palladium**, który zbiera je na 5-3 i sprzedaje na 5-2, także w tle,
+- **bota do skrzynek**, który zbiera skrzynki bonusowe i słoneczne na wybranej mapie i nikogo nie bije.
 
 Projekt nie jest powiązany z Bigpointem. **Bot, automatyczne licytowanie i zmieniony klient łamią lub mogą łamać regulamin gry. Używasz go na własne ryzyko, włącznie z utratą konta.**
 
@@ -42,24 +43,41 @@ Liczba klatek zależy głównie od szybkości jednego rdzenia procesora. Na Ryze
 
 Przyspieszenie działa tylko z jedną wersją pliku Flasha. Przy innej gra powinna działać bez zmian, z 60 klatkami.
 
-## Palladium
+## Bot
 
-Zakładka **Palladium** zamienia program w bota z minimapą. Po kliknięciu **Start** statek leci na 5-3, zbiera palladium, a z pełną ładownią leci sprzedać je w rafinerii na 5-2 i wraca. Z 5-3 na 5-2 leci przez 4-4, mapę x-5, 4-5 i 5-1.
+Zakładka **Bot** zamienia program w bota z minimapą. Na górze wybierasz, co ma robić: **Palladium** albo **Skrzynki**. Dla obu:
+
+- Minimapa w grze musi być otwarta, a skok przez portal pod klawiszem J.
+- **Do traya** chowa program do ikon przy zegarze. Bot działa dalej, a o zatrzymaniu powie powiadomienie.
+- W zakładce **Gra** można oglądać, jak bot leci. Twoja mysz i klawiatura są wtedy w grze wyłączone, żeby mu nie przeszkadzać. **Wyłącz bota** oddaje Ci sterowanie.
+- Omija miny, które widać na mapie, i ściany, na przykład labirynt na 5-1.
+- Zatrzymuje się sam przy captchy i przy ciągłym zrywaniu połączenia. Captchy nie rozwiązuje.
+
+### Skrzynki
+
+Wybierz mapę i rodzaje skrzynek, a potem kliknij **Start**. Bez wybranej mapy zbiera tam, gdzie stoi statek.
+
+- Nigdy nie strzela, ani do mobów, ani do graczy. Leci do najbliższej skrzynki, a taką, do której ktoś ma bliżej, zostawia.
+- Skrzynki **bonusowe** i **słoneczne** zbiera od razu. **Inne** to pozostałe z wydarzeń. Skrzynek na klucze i ładunku ze statków nie rusza.
+- Gdy strzela do niego gracz, od razu ucieka do portalu i czeka, aż będzie spokojnie. Gdy biją go i tam, przeskakuje na drugą stronę, a potem wraca. Przed mobami ucieka dopiero poniżej ustawionego progu życia.
+- Sam włącza niewidzialność, jeśli **CPU maskujące leży na pasku szybkiego wyboru** w grze. Naciska zwykły klawisz tego miejsca: 1–0 albo F1–F10. Każde włączenie zużywa jedno maskowanie, więc robi to najwyżej raz na minutę. Bez niego zbiera jako widoczny statek.
+- Po zniszczeniu wybiera naprawę przy najbliższym portalu i zbiera dalej. **Gra może za nią pobrać uridium**, koszt widać na liście zdarzeń. Gdy tej naprawy nie ma albo Cię na nią nie stać, naprawia się w bazie i wraca. Po szóstym zniszczeniu w ciągu godziny się zatrzymuje.
+
+### Palladium
+
+Po kliknięciu **Start** statek leci na 5-3, zbiera palladium, a z pełną ładownią leci sprzedać je w rafinerii na 5-2 i wraca. Z 5-3 na 5-2 leci przez 4-4, mapę x-5, 4-5 i 5-1.
 
 - Szuka w mgle na dole 5-3, bo tam odradza się palladium. **Zaznacz obszar na 5-3** pozwala wybrać myszką inne miejsce.
 - Zabija moby, które do niego strzelają, krążąc na końcu zasięgu lasera, i zbiera przy tym rudę obok. Nie rusza spokojnych mobów, cudzych, tych najsilniejszych, jak Battleray, ani takich, których niszczenie trwałoby zbyt długo. Strzela tą amunicją, którą masz wybraną, a atak musi być pod klawiszem Ctrl.
 - Do portalu ucieka dopiero, gdy życie spadnie poniżej ustawionego progu, i tam się naprawia. Przez portal skacze tylko, gdy nadal go biją i grozi mu zniszczenie.
-- Omija miny, które widać na mapie, i nie zbiera rudy leżącej tuż przy nich.
-- Minimapa w grze musi być otwarta.
-- **Do traya** chowa program do ikon przy zegarze. Bot działa dalej, a o zatrzymaniu powie powiadomienie.
-- W zakładce **Gra** można oglądać, jak bot leci. Twoja mysz i klawiatura są wtedy w grze wyłączone, żeby mu nie przeszkadzać. **Wyłącz bota** oddaje Ci sterowanie.
-- Omija ściany, które gra podaje na mapie, na przykład labirynt na 5-1.
-- Zatrzymuje się sam przy captchy, po zniszczeniu statku i przy ciągłym zrywaniu połączenia. Captchy nie rozwiązuje.
-- Skok przez portal musi być pod klawiszem J, a sprzedaż działa przy zwykłym układzie okna handlu.
+- W drodze na inną mapę nie walczy, tylko leci prosto do portalu. Walkę zaczyna dopiero wtedy, gdy moby dwa razy zmuszą go tam do odwrotu.
+- Nie zbiera rudy leżącej tuż przy minach.
+- Po zniszczeniu statku się zatrzymuje.
+- Sprzedaż działa przy zwykłym układzie okna handlu.
 
 ## Wygląd
 
-Ekrany programu są w folderze `ui`: `bar.html` (ramka okna, pasek i logowanie), `panel.html` (gra, palladium, licytacje, statystyki) i to, co mają wspólne. `build.bat` wkłada je do programu. Planetę i mgławicę rysuje karta graficzna (`space.js`), a tylko na ekranie logowania i startu gry.
+Ekrany programu są w folderze `ui`: `bar.html` (ramka okna, pasek i logowanie), `panel.html` (gra, boty, licytacje, statystyki) i to, co mają wspólne. `build.bat` wkłada je do programu. Planetę i mgławicę rysuje karta graficzna (`space.js`), a tylko na ekranie logowania i startu gry.
 
 ## Statystyki
 
@@ -96,6 +114,6 @@ powershell -ExecutionPolicy Bypass -File get_sdk.ps1
 .\build.bat
 ```
 
-Program powstanie w folderze `out`. Testy uruchomisz w Git Bash przez `tests/run.sh`, potrzebny jest do nich Node 22 i plik Flasha od DarkBota. Nie używają żadnego konta.
+Program powstanie w folderze `out`. Testy uruchomisz w Git Bash przez `tests/run.sh`, potrzebny jest do nich Node 22 i plik Flasha od DarkBota. Nie używają żadnego konta. Otwierają na chwilę okna, więc wygodniej puścić je przez `tests/docker/run.sh`: uruchamia osobnego Windowsa w Dockerze (Docker Desktop na Windows 11, za pierwszym razem pobiera około 5 GB) i robi wszystko tam.
 
 Wydania składa `tools/release.ps1`. Aktualizacje podpisuje klucz, którego nie ma w repozytorium. We własnej wersji programu zrób swój przez `tools/new_key.ps1` i zmień adres oraz `KEY` w `src/update.cpp`.

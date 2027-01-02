@@ -15,7 +15,10 @@ public:
 
     std::string status = "Zaczynam";
     std::string finished; // Why it stopped by itself, then it does nothing more
+    bool again = false;   // It would go on if the game was loaded again
+    int loads = 0;        // How often that was done lately, from outside
     int kills = 0;
+    int deaths = 0;       // Since it started, only counted when it goes on after them
     World world; // As it was in the last tick
     std::vector<Spot> way; // Where it flies one after another
     int target = 0; // The ship it fights
@@ -30,12 +33,15 @@ protected:
     virtual void look() {}                                    // Each time, before anything is decided
     virtual bool covered() const { return false; }            // One of the game's windows is over the map, so nothing there can be clicked
     virtual void uncover() {}                                 // Closes it
-    virtual bool worksHere() const = 0;                       // On other maps it only passes, and leaves a flock behind instead of fighting it
     virtual bool pickUpNear(const Thing&) { return false; }   // Something to do while it fights there. True when it flies to that.
     virtual bool tooStrong(const std::string& name) const;    // Not to be fought off, only left behind
     virtual bool isWanted(const std::string&) const { return false; } // Has to be destroyed, however long it takes
-    virtual bool defends() const { return true; }             // Whether it fights off who shoots at it now. Otherwise it flies on.
+    virtual bool defends() const { return true; }             // Whether it fights off who shoots at it now. Not when it's on its way to another map, then it flies on.
     virtual double patience() const { return 25; }            // Seconds that a fight with one that only shoots at us may take
+    virtual bool fights() const { return true; }              // Otherwise it never shoots at anyone, whatever they do
+    virtual bool fleesPlayers() const { return false; }       // To a gate as soon as a player shoots at it, however much health there is
+    virtual bool revives() const { return false; }            // Has the ship repaired at the next gate after it was destroyed. The game may take uridium for that.
+    virtual int tries() const { return 1000; }                // How often it clicks on one thing before it leaves it there
     virtual void destroyed(const std::string&) {}
     virtual void taken() {}                                   // What take() went for
     virtual void cantTake() {}
@@ -44,6 +50,7 @@ protected:
     virtual double goOnAbove() const { return 0.9; }
 
     void finish(const std::string& why);
+    void loadAgain(const std::string& why); // The game doesn't do what it should. Stops for good when that was tried often enough.
     void say(const std::string& text);
     void note(const std::string& text) { if (log) log(text); }
     bool tellsAll = true; // Also each thing it goes for, not only what note() is for
@@ -75,8 +82,12 @@ private:
     void follow();
     bool holdFire();
     bool lost();
+    bool revive(bool dead);
     bool danger();
     void run();
+    bool passes() const; // Only flies through here and leaves those that shoot alone
+    bool goesOn() const; // The gate that it was flying to anyway is the best one to run to
+    void turnBack();
     bool defend();
     void fight();
     void circle(const Thing& npc, double radius);
@@ -89,16 +100,28 @@ private:
     Spot wayTo{-1, -1}, stillAt{-1, -1};
     ULONGLONG wayFound = 0, stillSince = 0;
     int stuck = 0;
+    int still = 0; // How often in a row it didn't move at all
     long long minesSeen = 0;
     // Broken connection
     ULONGLONG lostSince = 0, lastReconnect = 0;
+    int clicked = 0; // How often on the button, since it's been lost
     std::vector<ULONGLONG> reconnects;
+    // After it was destroyed
+    ULONGLONG wreckSince = 0, wreckClicked = 0, wreckReady = 0;
+    int wreckClicks = 0;
+    bool repairing = false; // Its last click was on the button
+    std::vector<ULONGLONG> wrecks; // When, in the last hour
 protected:
     bool running = false; // Away
 private:
     ULONGLONG shotByPlayer = 0, hurt = 0;
+    bool reached = false; // The gate it runs to
     double lastHealth = 0;
     std::vector<std::pair<ULONGLONG, double>> hits; // When and how much, in the last moments
+    double losing = 0;             // Health a second
+    bool onward = false;           // It runs to the gate that it was flying to anyway
+    bool turned = false;           // Already counted
+    std::map<int, int> turnedBack; // How often it was beaten back on its way through that map
     // Fighting
     std::string targetName;
     bool hunted = false; // Not one that shot at us
@@ -131,6 +154,7 @@ private:
     // Collecting
     Spot boxAt{0, 0};
     ULONGLONG boxSince = 0, boxClicked = 0;
+    int boxClicks = 0;
     std::map<int, std::pair<ULONGLONG, int>> hidden; // Things that something covered: until when to leave them, and how often it was so
     // Looking around
     struct Squares { std::map<std::pair<int, int>, ULONGLONG> visited; std::map<std::pair<int, int>, int> finds; }; // Of 1000 units: when they were last seen, and how much was there

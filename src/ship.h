@@ -13,7 +13,10 @@ public:
     virtual void key(int code) = 0;
     virtual void clickAt(double x, double y) = 0;               // Pixels of the game's window
     virtual void read(Missions&) {}
+    virtual void read(Cloak&) {}
+    virtual void read(Wreck&) {}
     virtual void scroll(double, double, int) {}                 // The wheel over a place in the window, down is above 0. 120 is one step.
     virtual void reconnect() = 0;
+    virtual void lookAgain() {}                                 // Something isn't as expected: searches for the game's windows from the beginning
     virtual ULONGLONG now() = 0;                                // Milliseconds
 };

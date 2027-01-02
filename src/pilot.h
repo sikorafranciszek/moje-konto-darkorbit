@@ -10,12 +10,15 @@ public:
     Pilot(HWND flash, int pilot, SharedReader& reader) : flash(flash), pilot(pilot), reader(reader) {}
     bool read(World& world) override { return reader.read(world); }
     void read(Missions& missions) override { reader.read(missions); }
+    void read(Cloak& cloak) override { reader.read(cloak); }
+    void read(Wreck& wreck) override { reader.read(wreck); }
     void scroll(double x, double y, int down) override;
     void flyTo(World& world, double x, double y) override;
     Touch touch(World& world, int id) override;
     void key(int code) override;
     void clickAt(double x, double y) override { click({x, y}); }
     void reconnect() override; // Clicks the button of the "connection lost" message
+    void lookAgain() override { reader.lookAgain(); }
     ULONGLONG now() override { return GetTickCount64(); }
 
 private:

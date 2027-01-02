@@ -52,9 +52,12 @@ static int account; // Goes up on login and logout, so late answers for another 
 static HWND gameWindow;
 static std::unique_ptr<FlashHost> game;
 static bool gameStarting, fullScreen, gettingFlash;
-static int pilotId;
+static int pilotId, lastPilot; // lastPilot stays when the game is closed
 static std::unique_ptr<Bot> bot; // From when its tab is opened until the user takes over the ship in the tab with the game
 static bool botWaits;            // Starts as soon as the game does
+static std::vector<ULONGLONG> loads; // When the game was loaded again because the bot couldn't go on
+static std::string loadedWhy;
+static int triesLeft;                // To load it again when there's no internet
 static bool inTray;
 static int frames = 240; // A second, in the game. 0 when this Flash can't do more than 60.
 
@@ -210,12 +213,14 @@ static void loadAuctions();
 // Nobody looks at the game while the bot flies, and it doesn't need more
 static void setRate() { if (frames) frameRate::choose(bot && (shown != GAME || inTray) ? 60 : frames); }
 
+struct BotEnd { std::string why; bool again; };
+
 static void watchMap() { // The bot also draws the map while it stands
     HWND flash = game && gameWindow ? GetWindow(gameWindow, GW_CHILD) : nullptr;
     if (bot || !flash || pilotId <= 0) return;
     bot = std::make_unique<Bot>(flash, pilotId,
             [account = account](BotNews news) { PostMessageW(window, BOT_TOLD, account, (LPARAM) new BotNews(std::move(news))); },
-            [account = account](std::string why) { PostMessageW(window, BOT_ENDED, account, (LPARAM) new std::string(std::move(why))); });
+            [account = account](std::string why, bool again) { PostMessageW(window, BOT_ENDED, account, (LPARAM) new BotEnd{std::move(why), again}); });
 }
 
 static void tellView() { // Also when the page is ready, it may come up after its tab was opened
@@ -257,6 +262,7 @@ static void setLogin(bool in, const std::wstring& text) {
     if (!in) {
         setFullScreen(false);
         closeFlash();
+        botWaits = false;
         closeGame();
         if (auctionStop) auctionStop->set();
         auctionStop.reset();
@@ -370,8 +376,17 @@ static std::wstring answerGame(const std::wstring& request) {
     return L"<undefined/>";
 }
 
+static void notify(const std::wstring& text);
+
 static void gameFailed(const std::string& why) {
     closeGame();
+    if (botWaits && !loads.empty() && triesLeft > 0 && (why.rfind("Brak połączenia", 0) == 0 || why.rfind("Serwer gry odpowiedział błędem 5", 0) == 0)) { // The internet may come back
+        triesLeft--;
+        SetTimer(window, 5, 60000, nullptr);
+        layout();
+        return tellStates();
+    }
+    if (botWaits && !loads.empty()) notify(wide(why));
     if (botWaits) tellPanel(L"{\"t\":\"botEnd\",\"text\":" + quoted(why) + L"}");
     botWaits = false;
     tellPanel(L"{\"t\":\"game\",\"text\":" + quoted(why) + L"}");
@@ -482,13 +497,15 @@ static void tellBot() {
 static void startBot() {
     watchMap();
     if (!bot) return tellPanel(L"{\"t\":\"botEnd\",\"text\":" + quoted("Nie znam numeru pilota. Wyłącz grę i uruchom ją jeszcze raz.") + L"}");
-    if (!bot->running()) bot->start(botSettings());
+    loads.erase(std::remove_if(loads.begin(), loads.end(), [](ULONGLONG t) { return GetTickCount64() - t > 30 * 60000; }), loads.end());
+    if (!bot->running()) bot->start(botSettings(), (int) loads.size(), loadedWhy);
     setRate();
     layout();
     tellStates();
 }
 
 static void stopBot() {
+    if (botWaits && !bot) tellPanel(L"{\"t\":\"botEnd\",\"text\":\"Zatrzymany\"}"); // While the game is loaded again
     botWaits = false;
     if (bot) bot->stop();
     if (shown == GAME) bot.reset();
@@ -561,7 +578,7 @@ static void notify(const std::wstring& text) {
 static void trayMenu() {
     HMENU menu = CreatePopupMenu();
     AppendMenuW(menu, MF_STRING, 1, L"Pokaż MYDO");
-    AppendMenuW(menu, MF_STRING | (loggedIn ? 0 : MF_GRAYED), 2, bot && bot->running() ? L"Zatrzymaj bota" : botSettings().missions ? L"Rób misje" : L"Zbieraj palladium");
+    AppendMenuW(menu, MF_STRING | (loggedIn ? 0 : MF_GRAYED), 2, bot && bot->running() ? L"Zatrzymaj bota" : botSettings().job == BotSettings::MISSIONS ? L"Rób misje" : botSettings().job == BotSettings::BOXES ? L"Zbieraj skrzynki" : L"Zbieraj palladium");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, 3, L"Zakończ");
     SetMenuDefaultItem(menu, 1, FALSE);
@@ -573,7 +590,7 @@ static void trayMenu() {
     if (chosen == 1) fromTray();
     if (chosen == 2) {
         if (botFlies()) stopBot();
-        else if (game) { if (shown == GAME) show(BOT); startBot(); }
+        else if (game) { loads.clear(); if (shown == GAME) show(BOT); startBot(); }
         else { fromTray(); show(BOT); }
     }
     if (chosen == 3) { fromTray(); PostMessageW(window, WM_CLOSE, 0, 0); }
@@ -589,7 +606,7 @@ static void startGame(const GameStart& start) {
         frameRate::watch(GetWindow(gameWindow, GW_CHILD), handle);
         game->onCall = answerGame;
         game->load(wide(start.movie), wide(start.base), wide(start.flashVars));
-        pilotId = start.userId;
+        pilotId = lastPilot = start.userId;
         if (start.userId > 0) watchEarnings(start.userId);
     } catch (const std::exception& e) { return gameFailed(e.what()); }
     tellPanel(L"{\"t\":\"game\",\"text\":\"\"}");
@@ -602,7 +619,8 @@ struct GameAnswer { GameStart start; std::string error; };
 static void openGameInThread() {
     if (gameStarting || game) return;
     gameStarting = true;
-    std::thread([account = account, server = narrow(server), sid = session] {
+    std::thread([account = account, server = narrow(server), sid = session, pilot = lastPilot] {
+        if (pilot) rememberClosedGame(pilot);
         auto* answer = new GameAnswer;
         try { answer->start = openGame(server, sid); }
         catch (const std::exception& e) { answer->error = e.what(); }
@@ -762,7 +780,21 @@ static void play() {
     if (!exists(ocxPath()) && shown == BOT) show(GAME);
     if (!exists(ocxPath())) return offerFlash("Gra potrzebuje pliku Flash, a na tym komputerze go nie ma. Program może pobrać go z serwera DarkBota i sprawdzić, czy to właściwy plik.");
     if (testMode == L"--test-flash") return startTestGame();
+    if (testMode == L"--test-again") return startTestGame(1);
     openGameInThread();
+}
+
+// The connection is gone, or the game doesn't react any more. A new start puts the ship where it was, and the bot goes on.
+static void loadAgain(const std::string& why) {
+    loads.push_back(GetTickCount64());
+    loadedWhy = why;
+    triesLeft = 20;
+    closeGame();
+    botWaits = true;
+    tellPanel(L"{\"t\":\"botLoads\",\"text\":" + quoted(why + " Wczytuję grę od nowa.") + L"}");
+    layout();
+    tellStates();
+    SetTimer(window, 5, 5000, nullptr); // The server first has to notice that the ship is gone
 }
 
 static void getFlash() {
@@ -784,7 +816,7 @@ static void fromPanel(const std::wstring& text) {
     if (m[0] == L"botSet" && m.size() == 2) {
         BotSettings settings = readBotSettings(narrow(m[1]));
         settings.extra = botSettings().extra; // That isn't for the page to decide
-        settings.missions = settings.missions && settings.extra;
+        if (settings.job == BotSettings::MISSIONS && !settings.extra) settings.job = BotSettings::PALLADIUM;
         saveBot(settings);
     }
     if (m[0] == L"save" && m.size() == 2 && m[1].size() < 500000) saveSettings(narrow(m[1]));
@@ -794,7 +826,7 @@ static void fromPanel(const std::wstring& text) {
     if (m[0] == L"stop" && auctionStop) auctionStop->set();
     if (m[0] == L"count") { earnings.reset(); showEarnings(game != nullptr); }
     if (m[0] == L"play") play();
-    if (m[0] == L"botStart") { if (game) startBot(); else { botWaits = true; play(); } }
+    if (m[0] == L"botStart") { loads.clear(); if (game) startBot(); else { botWaits = true; play(); } }
     if (m[0] == L"botStop") stopBot();
     if (m[0] == L"tray") toTray();
     if (m[0] == L"flash") getFlash();
@@ -810,6 +842,11 @@ static bool sure() {
 }
 
 // ---- The account's pages
+
+// The page that the game shows instead of the account when the session isn't good
+static bool refused(const std::wstring& url) {
+    return (url.find(L"action=external") != std::wstring::npos && url.find(L"action=externalDownload") == std::wstring::npos) || url.find(L"loginError") != std::wstring::npos;
+}
 
 static std::wstring keptLogin() { return testMode.empty() ? knownFolder(FOLDERID_LocalAppData) + L"\\MojeKontoDarkOrbit\\logowanie.dat" : besideProgram(L"logowanie.dat"); }
 
@@ -831,6 +868,7 @@ static void login(const std::wstring& name, const std::wstring& sid) {
     cookies->AddOrUpdateCookie(cookie.Get());
     InternetSetCookieW((L"https://" + host).c_str(), L"dosid", sid.c_str()); // For Flash parts of the pages, forgotten on exit
     starting = true;
+    tellBar(L"busy|Łączę z serwerem");
     page->Navigate(address(L"internalStart").c_str());
 }
 
@@ -847,7 +885,7 @@ static void loginAtStart() {
     static bool done = false;
     if (done || !updateChecked || !page || !panel || (!testMode.empty() && testMode != L"--test-kept" && testMode != L"--test-update")) return;
     done = true;
-    if (!loggedIn && !starting && exists(keptLogin())) { tellBar(L"wait|Otwieram zapamiętane konto..."); loginAsKept(); }
+    if (!loggedIn && !starting && exists(keptLogin())) loginAsKept();
     else if (!loggedIn && !starting) tellBar(L"wait|");
 }
 
@@ -934,7 +972,7 @@ static void fromBar(const std::wstring& text) {
     if (m[0] == L"botStop") stopBot();
     if (m[0] == L"full" && game) { show(GAME); setFullScreen(true); SetFocus(GetWindow(gameWindow, GW_CHILD)); }
     if (m[0] == L"fps" && m.size() == 2) chooseFrames(_wtoi(m[1].c_str()));
-    if (m[0] == L"end" && game && MessageBoxW(window, L"Wyłączyć grę?", L"MYDO", MB_YESNO | MB_ICONQUESTION) == IDYES) { closeGame(); show(GAME); showEarnings(false); }
+    if (m[0] == L"end" && game && MessageBoxW(window, L"Wyłączyć grę?", L"MYDO", MB_YESNO | MB_ICONQUESTION) == IDYES) { botWaits = false; closeGame(); show(GAME); showEarnings(false); }
     if (m[0] == L"back") { show(PAGES); page->GoBack(); }
     if (m[0] == L"reload") { show(PAGES); page->Reload(); }
     if (m[0] == L"logout" && sure()) { // Only forgets the session here, the account stays logged in for the bot
@@ -998,6 +1036,15 @@ static void setUpPage() {
         view->Navigate(take(s).c_str()); // Checked again above
         return S_OK;
     }).Get(), nullptr);
+    page->add_ContentLoading(Callback<ICoreWebView2ContentLoadingEventHandler>([](ICoreWebView2* view, ICoreWebView2ContentLoadingEventArgs* e) -> HRESULT {
+        LPWSTR s = nullptr;
+        view->get_Source(&s);
+        std::wstring url = take(s);
+        BOOL error = FALSE;
+        e->get_IsErrorPage(&error);
+        if (starting && !error && ofTheGame(url) && !refused(url)) tellBar(L"busy|Wczytuję konto"); // The server has answered, the rest of the page takes a moment
+        return S_OK;
+    }).Get(), nullptr);
     page->add_NavigationCompleted(Callback<ICoreWebView2NavigationCompletedEventHandler>([](ICoreWebView2* view, ICoreWebView2NavigationCompletedEventArgs* e) -> HRESULT {
         LPWSTR s = nullptr;
         view->get_Source(&s);
@@ -1005,9 +1052,8 @@ static void setUpPage() {
         BOOL ok = FALSE;
         e->get_IsSuccess(&ok);
         if (url == L"about:blank" || !testUrl.empty()) return S_OK;
-        bool refused = (url.find(L"action=external") != std::wstring::npos && url.find(L"action=externalDownload") == std::wstring::npos) || url.find(L"loginError") != std::wstring::npos;
-        if (refused && !starting && game) tellBar(L"at|" + url); // The game goes on
-        else if (refused) {
+        if (refused(url) && !starting && game) tellBar(L"at|" + url); // The game goes on
+        else if (refused(url)) {
             remember::forget(keptLogin()); // It's of no use any more
             tellBar(L"kept|");
             setLogin(false, !starting ? L"Sesja wygasła, podaj świeży SID" : usingKept ? L"Zapamiętana sesja wygasła, podaj świeży SID" : L"SID jest nieaktualny albo od innego serwera");
@@ -1212,13 +1258,14 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
             return 0;
         }
         case BOT_ENDED: {
-            std::unique_ptr<std::string> why((std::string*) l);
-            if ((int) w != account) return 0;
+            std::unique_ptr<BotEnd> end((BotEnd*) l);
+            if ((int) w != account || !bot) return 0;
+            if (end->again) return loadAgain(end->why), 0;
             if (shown == GAME) bot.reset();
             setRate();
             layout();
             tellStates();
-            notify(wide(*why));
+            notify(wide(end->why));
             return 0;
         }
         case TRAY:
@@ -1250,6 +1297,12 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
         case WM_TIMER:
             if (w == 2) return straightenPages(), 0;
             if (w == 3) return lookForUpdate(), 0;
+            if (w == 6) return KillTimer(h, 6), loadAgain("Portale nie odpowiadają."), 0;
+            if (w == 5) {
+                KillTimer(h, 5);
+                if (loggedIn && botWaits && !game) play();
+                return 0;
+            }
             if (w == 4) { // The answer takes too long, don't hold up the login. It may still come later.
                 KillTimer(h, 4);
                 updateChecked = true;
@@ -1267,7 +1320,8 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
             if (testMode == L"--test-auctions") return show(AUCTIONS), 0;
             if (testMode == L"--test-bot") return show(BOT), 0;
             if (testMode == L"--test-flash") return show(GAME), 0; // As on a computer without the Flash file
-            if (testMode == L"--test-fly") { // The same, with the bot waiting for a map that never comes
+            if (testMode == L"--test-fly" || testMode == L"--test-again") { // The same, with the bot waiting for a map that never comes
+                if (testMode == L"--test-again") SetTimer(h, 6, 9000, nullptr); // And then the game has to be loaded again
                 shown = BOT;
                 botWaits = true;
                 return startTestGame(1), 0;

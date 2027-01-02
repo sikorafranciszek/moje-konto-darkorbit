@@ -1,4 +1,5 @@
 #include "earnings.h"
+#include "leftovers.h"
 #include <algorithm>
 #include <cmath>
 
@@ -60,7 +61,7 @@ bool BelongingsReader::cargo(double& has, double& most) {
     return true;
 }
 
-bool BelongingsReader::find() {
+bool BelongingsReader::find(std::vector<uint64_t>* all) {
     const size_t CHUNK = 4 << 20;
     auto copy = (BYTE*) VirtualAlloc(nullptr, CHUNK, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     if (!copy) return false;
@@ -73,7 +74,13 @@ bool BelongingsReader::find() {
             ReadProcessMemory(process, (BYTE*) m.BaseAddress + from, copy, std::min(CHUNK, m.RegionSize - from), &got);
             Belongings b;
             for (size_t i = 0; i + LENGTH <= got; i += 8)
-                if (*(int*) (copy + i + PILOT) == pilot && sensible(copy + i, pilot, b) && isIt((uint64_t) m.BaseAddress + from + i, b)) { object = (uint64_t) m.BaseAddress + from + i; break; }
+                if (*(int*) (copy + i + PILOT) == pilot && sensible(copy + i, pilot, b) && isIt((uint64_t) m.BaseAddress + from + i, b)) {
+                    uint64_t found = (uint64_t) m.BaseAddress + from + i;
+                    if (all) { all->push_back(found); continue; }
+                    if (leftovers::is(process, found)) continue;
+                    object = found;
+                    break;
+                }
             if (got < CHUNK) break;
         }
     }
