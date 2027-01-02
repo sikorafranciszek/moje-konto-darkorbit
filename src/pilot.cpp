@@ -45,6 +45,8 @@ bool Pilot::isFree(const World& world, const Thing& ship, Point p, int except, c
     return std::none_of(world.things.begin(), world.things.end(), [&](const Thing& o) {
         bool player = (o.kind == "Ship" || o.kind == "Pet") && !(o.info.size() > 2 && o.info[2] == 0);
         int radius = player ? std::max(o.clickRadius, 60) : o.clickRadius; // It isn't known at first
+        // The base of 5-2 takes clicks around it without saying where. That's only in the way of something else, not of a click on a base.
+        if (isBase(o) && !radius && (like || !except)) { Point at = guess(ship, o); return std::hypot(p.x - at.x, p.y - at.y) < 170 * size().y / 1009; }
         if (o.id == ship.id || o.id == except || !radius) return false;
         if (like && o.kind == like->kind && o.look == like->look) return false;
         // Two quick clicks on another player would be an attack. Where things are drawn is only known from the last move of the mouse,

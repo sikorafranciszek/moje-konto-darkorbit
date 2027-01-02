@@ -26,6 +26,8 @@ private:
     void entered() override { note("Jestem na " + starMap::name(map)); }
     void taken() override { collected++; }
     void look() override;
+    bool covered() const override { return world.open("ore_trade"); } // A click next to the base of 5-2 can open it
+    void uncover() override;
     bool fights() const override { return false; }
     bool fleesPlayers() const override { return true; }
     bool revives() const override { return true; }
@@ -36,7 +38,7 @@ private:
     void tellOnce(const std::string& text);
 
     int field = 0;
-    ULONGLONG cloakRead = 0, nextHide = 0, hiddenSince = 0;
+    ULONGLONG cloakRead = 0, nextHide = 0, hiddenSince = 0, closed = 0;
     int presses = 0;
     bool wasHidden = false;
     std::string told;

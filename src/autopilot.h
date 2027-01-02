@@ -67,6 +67,8 @@ protected:
     bool isSpared(int id) const { auto s = spared.find(id); return s != spared.end() && now < s->second; }
     bool nearMine(Spot from, Spot to, double distance) const; // Anywhere on the straight line
     double away(double x, double y) const;
+    bool atEnd() const { return way.size() == 1 && away(way[0].x, way[0].y) < 60; } // Next to a wall that isn't quite where it wanted to go
+    double reach(Spot to) const; // How far it is around the walls, below 0 when there's no way to it
     int company() const;
     const Gate* nearestGate() const;
 
@@ -101,6 +103,7 @@ private:
     ULONGLONG wayFound = 0, stillSince = 0;
     int stuck = 0;
     int still = 0; // How often in a row it didn't move at all
+    ULONGLONG stoodAt = 0; // When that was the last time
     long long minesSeen = 0;
     // Broken connection
     ULONGLONG lostSince = 0, lastReconnect = 0;
@@ -157,7 +160,7 @@ private:
     int boxClicks = 0;
     std::map<int, std::pair<ULONGLONG, int>> hidden; // Things that something covered: until when to leave them, and how often it was so
     // Looking around
-    struct Squares { std::map<std::pair<int, int>, ULONGLONG> visited; std::map<std::pair<int, int>, int> finds; }; // Of 1000 units: when they were last seen, and how much was there
+    struct Squares { std::map<std::pair<int, int>, ULONGLONG> visited; std::map<std::pair<int, int>, int> finds; std::map<std::pair<int, int>, ULONGLONG> blocked; }; // Of 1000 units: when they were last seen, how much was there, and until when not to fly to those that can't be reached
     std::map<int, Squares> squares; // By the map
     Spot roamTo{0, 0};
     ULONGLONG roamSince = 0;

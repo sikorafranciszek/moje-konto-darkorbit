@@ -1,5 +1,6 @@
 // The bot that only collects boxes, on made-up maps: which ones it takes, hiding, fleeing from players, and the repair after it was destroyed.
 #include "../src/collector.h"
+#include "walls_53.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -16,6 +17,11 @@ public:
     std::vector<Thing> boxes, others;
     std::map<std::string, int> taken;
     bool refills = true;
+    std::vector<Wall> walls; // No ship gets through them, it stands there
+    int field = 21;          // Where the boxes are
+    double stood = 0, stoodAtOnce = 0, standsFor = 0; // Seconds without moving
+    bool base = false, trade = false; // In the middle of 5-2: a click there opens its trade
+    int trades = 0;
     std::mt19937 random{7};
     // Hiding
     bool hidden = false, works = true;
@@ -30,19 +36,23 @@ public:
     std::vector<Wreck::Repair> ways = {{1, 0, true, 0}, {2, 500, true, 0}, {3, 2500, true, 0}};
 
     MadeUp() { visited.push_back(map); }
-    double width() const { return map == 16 || map == 29 ? 42000 : 21000; }
-    double height() const { return map == 16 || map == 29 ? 26200 : 13500; }
+    double width() const { return map == 16 || map == 29 || map == 93 || map == 91 ? 42000 : 21000; }
+    double height() const { return map == 16 || map == 29 || map == 93 || map == 91 ? 26200 : 13500; }
+    bool inWall(double atX, double atY, double by) const { return std::any_of(walls.begin(), walls.end(), [&](const Wall& w) { return atX > w.left - by && atX < w.right + by && atY > w.top - by && atY < w.bottom + by; }); }
     void add(const char* look, double atX, double atY) { Thing t; t.id = -nextId++; t.kind = "Box"; t.look = look; t.x = atX; t.y = atY; t.clickRadius = 25; boxes.push_back(t); }
-    void anywhere(const char* look) { add(look, 1000 + random() % 19000, 1000 + random() % 11500); }
+    void anywhere(const char* look) { double atX, atY; do { atX = 1000 + random() % (int) (width() - 2000); atY = 1000 + random() % (int) (height() - 2000); } while (inWall(atX, atY, 40)); add(look, atX, atY); }
     void fill(int bonus = 25, int sun = 8) { for (int i = 0; i < bonus; i++) anywhere("BONUS_BOX"); for (int i = 0; i < sun; i++) anywhere("SOLAR_CLASH"); }
     void go(int to) { int from = map; map = to; jumps++; visited.push_back(to); for (auto& g : starMap::gates(to)) if (g.to == from) { x = g.x; y = g.y; } goalX = goalY = 0; loadedAt = time + 2500; }
     double toGate() const { double d = 1e9; for (auto& g : starMap::gates(map)) d = std::min(d, std::hypot(g.x - x, g.y - y)); return d; }
-    bool shoots() const { return hunter && map == 21 && !dead && !hidden && std::hypot(hunterX - x, hunterY - y) < 700 && (campsAtGate || toGate() > 300) && time >= loadedAt; } // Nobody is shot next to a gate, usually
+    bool shoots() const { return hunter && map == field && !dead && !hidden && std::hypot(hunterX - x, hunterY - y) < 700 && (campsAtGate || toGate() > 300) && time >= loadedAt; } // Nobody is shot next to a gate, usually
     void pass(int ms) {
         time += ms;
         if (dead) return;
+        double wasX = x, wasY = y;
         if (goalX || goalY) { double d = std::hypot(goalX - x, goalY - y), step = speed * ms / 1000; if (d <= step) { x = goalX; y = goalY; goalX = goalY = 0; } else { x += (goalX - x) / d * step; y += (goalY - y) / d * step; } }
-        if (hunter && map == 21 && !hidden) { double d = std::hypot(hunterX - x, hunterY - y); if (d > 400) { hunterX += (x - hunterX) / d * 520 * ms / 1000; hunterY += (y - hunterY) / d * 520 * ms / 1000; } }
+        if (!walls.empty() && map == field && inWall(x, y, 0)) { x = wasX; y = wasY; goalX = goalY = 0; }
+        if (std::hypot(x - wasX, y - wasY) < 1) { stood += ms / 1000.0; standsFor += ms / 1000.0; stoodAtOnce = std::max(stoodAtOnce, standsFor); } else standsFor = 0;
+        if (hunter && map == field && !hidden) { double d = std::hypot(hunterX - x, hunterY - y); if (d > 400) { hunterX += (x - hunterX) / d * 520 * ms / 1000; hunterY += (y - hunterY) / d * 520 * ms / 1000; } }
         bool shot = shoots();
         if (shot) hidden = false;
         double loses = shot ? hits : 0;
@@ -54,13 +64,16 @@ public:
     bool read(World& w) override {
         w = {};
         w.windows["minimap"] = {true, 1000, 600, 238, 180};
+        w.windows["ore_trade"] = {trade, 100, 80, 725, 240};
         if (time < loadedAt || (dead && time > openAt - 3000)) return false; // The map goes before the message comes
         w.map = map; w.width = (int) width(); w.height = (int) height();
         Thing me; me.id = id; me.kind = "Ship"; me.x = x; me.y = y; me.hp = hp; me.maxHp = 1000; me.goalX = goalX; me.goalY = goalY; me.speed = speed; me.info = {0, 0, (double) company, 5}; me.hidden = hidden;
         w.things.push_back(me);
-        if (map == 21) for (auto& b : boxes) if (std::hypot(b.x - x, b.y - y) < 2000) { w.things.push_back(b); w.things.back().taken = false; }
+        if (map == field) w.walls = walls;
+        if (base) { Thing r; r.id = 77; r.kind = "Refinery"; r.look = "refinery_invisible_0"; r.x = 9990; r.y = 6622; w.things.push_back(r); r.id = 78; r.kind = "Station"; r.look = "station_6"; r.x = 10500; r.y = 6750; w.things.push_back(r); }
+        if (map == field) for (auto& b : boxes) if (std::hypot(b.x - x, b.y - y) < 2000) { w.things.push_back(b); w.things.back().taken = false; }
         for (auto& o : others) w.things.push_back(o);
-        if (hunter && map == 21) { Thing h; h.id = 900; h.kind = "Ship"; h.x = hunterX; h.y = hunterY; h.clickRadius = 90; h.info = {3, 0, 3, 9}; h.attacks = shoots() && !rockets ? id : 0; w.things.push_back(h); }
+        if (hunter && map == field) { Thing h; h.id = 900; h.kind = "Ship"; h.x = hunterX; h.y = hunterY; h.clickRadius = 90; h.info = {3, 0, 3, 9}; h.attacks = shoots() && !rockets ? id : 0; w.things.push_back(h); }
         return true;
     }
     void read(Cloak& c) override { c.known = true; c.key = slot; c.left = cloaks; c.ready = cloaks > 0; }
@@ -68,7 +81,8 @@ public:
     void flyTo(World&, double tx, double ty) override { if (dead) return; goalX = tx; goalY = ty; }
     Touch touch(World& w, int what) override {
         auto t = w.find(what);
-        if (!t || std::hypot(t->x - x, t->y - y) > 500) return FAR_AWAY;
+        if (!t || trade || std::hypot(t->x - x, t->y - y) > 500) return FAR_AWAY; // The window of the trade is over everything
+        if (base && std::hypot(t->x - 9990, t->y - 6622) < 700) { trade = true; trades++; return CLICKED; }
         if (t->kind == "Ship") { selections++; return CLICKED; }
         if (t->look == "BONUS_BOX_RED") captchaClicks++;
         for (auto& b : boxes) { b.taken = b.id == what; if (b.taken) { goalX = b.x; goalY = b.y; } }
@@ -76,6 +90,7 @@ public:
     }
     void key(int code) override { if (code == VK_CONTROL) attacks++; if (code == slot && !dead) { pressed++; if (works && cloaks > 0 && !hidden) { cloaks--; hidden = true; } } if (code == 'J' && !dead) for (auto& g : starMap::gates(map)) if (std::hypot(g.x - x, g.y - y) < 300) return go(g.to); }
     void clickAt(double px, double py) override {
+        if (trade && std::fabs(px - 108) < 8 && std::fabs(py - 88) < 8) trade = false;
         if (!dead || time < openAt) return;
         double inX = px - 500, inY = py - 200, first = (524 - (150.0 * (ways.size() - 1) + 116)) / 2;
         for (size_t i = 0; i < ways.size(); i++) if (inX > first + 150 * i && inX < first + 150 * i + 116 && inY > 150 && inY < 300 && ways[i].affordable && time >= openAt + ways[i].wait * 1000) chosen = ways[i].kind;
@@ -91,6 +106,7 @@ static Thing ship(int id, const char* name, double x, double y, int company, int
 static CollectorSettings at(int map) { CollectorSettings s; s.map = map; return s; }
 
 int main() {
+    setvbuf(stdout, nullptr, _IONBF, 0);
     SetConsoleOutputCP(CP_UTF8);
     char t[240];
     auto looks = [](const char* look) { Thing b; b.kind = "Box"; b.look = look; return Collector::which(b); };
@@ -150,6 +166,25 @@ int main() {
         MadeUp h; h.refills = false; h.add("LOCKED_BOX", h.x + 300, h.y); h.add("PUMPKIN", h.x + 1700, h.y); CollectorSettings s = at(21); s.others = true; Collector c(h, h.id, s); h.play(c, 60); check("gives up one that can't be taken and goes on", h.taken["PUMPKIN"] == 1);
     }
     { MadeUp g; g.fill(); Collector b(g, g.id, at(21)); g.play(b, 10); g.add("BONUS_BOX_RED", g.x + 200, g.y); g.play(b, 10); check("a box with a captcha stops it: " + b.finished, !b.finished.empty() && !g.captchaClicks); }
+    // 5-2 has 47 walls and a base in the middle. Where exactly isn't known, so these are made up, and the real ones of 5-3.
+    std::vector<Wall> walls52 = {{8600, 5200, 12400, 5900}, {8600, 7500, 12400, 8300}, {11300, 5900, 12400, 7500}, {8600, 5900, 9100, 6300}, {8600, 6950, 9100, 7500}, {9800, 6900, 11300, 7500}, {10600, 5900, 11300, 6900}};
+    { std::mt19937 r{11}; while (walls52.size() < 47) { double x = 1500 + r() % 17500, y = 800 + r() % 11200, w = 300 + r() % 900, h = 300 + r() % 900; if (x > 7200 && x < 13200 && y > 3800 && y < 9400) continue; bool gate = false; for (auto& e : starMap::gates(92)) gate = gate || (std::fabs(e.x - x - w / 2) < w / 2 + 600 && std::fabs(e.y - y - h / 2) < h / 2 + 600); if (!gate) walls52.push_back({x, y, x + w, y + h}); } }
+    for (int field : {92, 93}) {
+        int all = 0; double stood = 0, longest = 0; std::string ended; int trades = 0;
+        for (int seed = 1; seed <= 6; seed++) {
+            MadeUp g; g.map = g.field = field; g.visited = {field}; g.x = field == 92 ? 15500 : 20000; g.y = field == 92 ? 10800 : 21000; g.walls = field == 92 ? walls52 : WALLS_53; g.base = field == 92; g.random.seed(seed); g.fill(field == 92 ? 30 : 90, 10); g.works = false;
+            while (g.inWall(g.x, g.y, 100)) g.x += 150;
+            // And some that nobody can get
+            for (int i = 0; i < 6; i++) { auto& w = g.walls[i * 5]; g.add("BONUS_BOX", (w.left + w.right) / 2, (w.top + w.bottom) / 2); }
+            Collector b(g, g.id, at(field)); g.play(b, 900); all += g.all(); stood += g.stood; longest = std::max(longest, g.stoodAtOnce); trades += g.trades; if (!b.finished.empty()) ended = b.finished;
+        }
+        sprintf_s(t, "among the walls of %s: %d boxes in 6 times 15 minutes, %.0f%% of the time it stood, at most %.0f s, %d times the trade came up%s", starMap::name(field).c_str(), all, stood / 54, longest, trades, ended.c_str()); check(t, all > 350 && stood / 54 < 6 && longest < 9 && ended.empty());
+    }
+    { // From 5-2 no gate leads back, so leaving means a long way around
+        MadeUp g; g.map = g.field = 92; g.visited = {92}; g.x = 6000; g.y = 10000; g.fill(); g.cloaks = 0; g.hunter = g.campsAtGate = true; g.hunterX = g.x + 900; g.hunterY = g.y; g.hits = 25; Collector b(g, g.id, at(92)); double left = 0;
+        for (int i = 0; i < 600 && !g.jumps && !g.dead; i++) { g.play(b, 0.2); if (!g.jumps) left = g.hp; }
+        sprintf_s(t, "on 5-2 it only leaves through the gate when it has to, with %.0f of 1000 left", left); check(t, g.jumps == 1 && left < 510 && left > 200);
+    }
     { MadeUp g; g.fill(); Collector b(g, g.id, at(94)); g.play(b, 30); check("a map without a way: " + b.finished, !b.finished.empty()); }
     printf(bad ? "collector: FAILED\n" : "collector: ALL PASSED\n");
     return bad != 0;

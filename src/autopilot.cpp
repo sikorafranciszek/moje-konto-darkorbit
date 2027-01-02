@@ -42,6 +42,18 @@ void Autopilot::loadAgain(const std::string& why) {
 }
 
 double Autopilot::away(double x, double y) const { return std::hypot(x - me.x, y - me.y); }
+double Autopilot::reach(Spot to) const {
+    Spot from = {me.x, me.y};
+    if (isClear(world.walls, from, to, 60)) return away(to.x, to.y);
+    if (!isClear(world.walls, to, {to.x + 0.01, to.y}, -20)) return -1; // In the middle of one
+    auto around = findWay(world.walls, world.width, world.height, from, to, 120);
+    if (around.empty()) return -1;
+    around.push_back(to);
+    double length = 0;
+    for (Spot s : around) { length += std::hypot(s.x - from.x, s.y - from.y); from = s; }
+    return length;
+}
+
 int Autopilot::company() const { return me.info.size() > 2 ? (int) me.info[2] : 0; }
 
 const Gate* Autopilot::nearestGate() const {
@@ -81,6 +93,7 @@ void Autopilot::fly(double x, double y, bool exactly) {
     bool stands = now - stillSince > 5000;
     if (stands) {
         stuck++;
+        stoodAt = now;
         stillSince = now;
         way.clear();
         // No wall holds it for that long, whichever way it tries. The connection is gone, and maybe the game even says so.
@@ -106,7 +119,8 @@ void Autopilot::fly(double x, double y, bool exactly) {
         wayFound = now;
         lastFlight = 0;
     }
-    while (way.size() > 1 && (away(way[0].x, way[0].y) < 160 || (isClear(world.walls, {me.x, me.y}, way[1], 130) && isClear(around, {me.x, me.y}, way[1], 0)))) { way.erase(way.begin()); lastFlight = 0; }
+    // On to the next one a bit before a corner, but not so early that it cuts through it
+    while (way.size() > 1 && (away(way[0].x, way[0].y) < (isClear(world.walls, {me.x, me.y}, way[1], 20) ? 160 : 100) || (isClear(world.walls, {me.x, me.y}, way[1], 130) && isClear(around, {me.x, me.y}, way[1], 0)))) { way.erase(way.begin()); lastFlight = 0; }
 
     Spot next = way[0];
     bool onTheWay = std::hypot(me.goalX - next.x, me.goalY - next.y) < 300 && (me.goalX != 0 || me.goalY != 0);
@@ -337,7 +351,9 @@ void Autopilot::run() {
     reached = true;
     bool hit = hurt && now - hurt < 4000, player = shotByPlayer && now - shotByPlayer < 4000;
     // On its way it jumps at once instead of fighting here. When nothing happens the gate doesn't work.
-    bool leaves = hit && passes();
+    // A gate that doesn't lead back means a long way around, so there it's only the last resort.
+    auto& there = starMap::gates(to->to);
+    bool leaves = hit && passes() && (onward || std::any_of(there.begin(), there.end(), [&](const Gate& g) { return g.to == map; }));
     if (leaves && !atGate) atGate = now;
     if (hit && ((leaves && now - atGate < 12000) || me.hp < me.maxHp * 0.25 || (player && me.hp < me.maxHp * runBelow()))) {
         if (leaves && !onward) turnBack();
@@ -600,7 +616,7 @@ bool Autopilot::take(const std::function<bool(const Thing&)>& wanted, const Thin
     auto close = [&](const Thing& o) { return !around || std::hypot(o.x - around->x, o.y - around->y) < 560; }; // So the weapons still reach
     if (it && (!close(*it) || !wanted(*it))) { it = nullptr; box = 0; }
     const double TOO_NEAR = 300; // To a mine, there's enough of others
-    bool dangerous = it && nearMine(boxAt, boxAt, TOO_NEAR), useless = it && boxClicks >= tries() && now - boxClicked > 1800;
+    bool dangerous = it && nearMine(boxAt, boxAt, TOO_NEAR), useless = it && ((boxClicks >= tries() && now - boxClicked > 1800) || stoodAt > boxSince);
     bool late = it && (useless || now - boxSince > 25000); // Can't be reached or taken
     if (dangerous || late) {
         ignored[box] = now + (useless ? 300000 : 60000);
@@ -610,13 +626,23 @@ bool Autopilot::take(const std::function<bool(const Thing&)>& wanted, const Thin
     }
     if (!it) {
         bool waits = false;
+        std::vector<const Thing*> all;
         for (auto& o : world.things) {
             if (!wanted(o) || !close(o)) continue;
             auto i = ignored.find(o.id);
             if ((i != ignored.end() && now < i->second) || nearMine({o.x, o.y}, {o.x, o.y}, TOO_NEAR)) continue;
             auto h = hidden.find(o.id);
             if (h != hidden.end() && now < h->second.first) { waits = true; continue; }
-            if (!it || away(o.x, o.y) < away(it->x, it->y)) it = &o;
+            all.push_back(&o);
+        }
+        // The nearest one, but around the walls. Behind one it may be a long way, or there's none at all.
+        std::sort(all.begin(), all.end(), [&](const Thing* a, const Thing* b) { return away(a->x, a->y) < away(b->x, b->y); });
+        double shortest = 0;
+        for (size_t i = 0; i < all.size() && i < 8; i++) {
+            if (it && away(all[i]->x, all[i]->y) >= shortest) break;
+            double length = reach({all[i]->x, all[i]->y});
+            if (length < 0) ignored[all[i]->id] = now + 300000;
+            else if (!it || length < shortest) { it = all[i]; shortest = length; }
         }
         if (!it) return waits && !around; // It stays there for that moment
         box = it->id;
@@ -626,15 +652,21 @@ bool Autopilot::take(const std::function<bool(const Thing&)>& wanted, const Thin
         boxClicks = 0;
     }
     if (boxClicked && now - boxClicked < 1800) return true; // Flies there by itself and takes it
-    // After the click it flies there straight, so first to where no mine is between
-    if (nearMine({me.x, me.y}, boxAt, 230)) return fly(boxAt.x, boxAt.y, true), true;
+    // After the click it flies there straight, so first to where no mine and no wall is between
+    Spot here = {me.x, me.y};
+    bool open = isClear(world.walls, here, boxAt, 20) || ((atEnd() || away(boxAt.x, boxAt.y) < 250) && isClear(world.walls, here, boxAt, 0));
+    if (!open || nearMine(here, boxAt, 230)) return fly(boxAt.x, boxAt.y, true), true;
     switch (ship.touch(world, box)) {
         case CLICKED: boxClicked = now; boxClicks++; break;
-        case FAR_AWAY: fly(boxAt.x, boxAt.y, true); break;
+        case FAR_AWAY:
+            if (atEnd() && !world.walls.empty()) { way = {boxAt}; wayTo = boxAt; wayFound = now; lastFlight = 0; } // The last bit, next to a wall
+            fly(boxAt.x, boxAt.y, true);
+            break;
         case COVERED: { // By a ship passing by, or by something that lies on it. Another one first, then this one again.
             auto& c = hidden[box];
             c.first = now + 1500;
-            if (++c.second > 8) ignored[box] = now + 20000;
+            bool patient = tries() >= 1000; // What lies under a base stays covered
+            if (++c.second > (patient ? 8 : 3)) ignored[box] = now + (patient ? 20000 : 300000);
             box = 0;
             break;
         }
@@ -647,19 +679,30 @@ bool Autopilot::take(const std::function<bool(const Thing&)>& wanted, const Thin
 void Autopilot::roam(const Wall& area) {
     auto& seen = squares[map];
     auto inside = [&](Spot s) { return s.x >= area.left - 1 && s.x <= area.right + 1 && s.y >= area.top - 1 && s.y <= area.bottom + 1; };
-    if (roamSince && inside(roamTo) && away(roamTo.x, roamTo.y) > 300 && now - roamSince < 40000 && !nearMine(roamTo, roamTo, 420)) return fly(roamTo.x, roamTo.y);
-    // Where it wasn't for the longest time, rather near, and rather where there was something before
-    double best = -1;
-    for (int x = (int) (area.left / 1000); x <= (int) (area.right / 1000); x++)
-        for (int y = (int) (area.top / 1000); y <= (int) (area.bottom / 1000); y++) {
-            Spot s = {std::clamp(x * 1000.0 + 500, area.left, area.right), std::clamp(y * 1000.0 + 500, area.top, area.bottom)};
-            if (nearMine(s, s, 420)) continue;
-            auto v = seen.visited.find({x, y});
-            double age = v == seen.visited.end() ? 300 : std::min(300.0, (now - v->second) / 1000.0);
-            auto f = seen.finds.find({x, y});
-            double value = age * (1 + std::min(f == seen.finds.end() ? 0 : f->second, 5) * 0.4) / (away(s.x, s.y) + 2500);
-            if (value > best) { best = value; roamTo = s; }
-        }
+    auto square = [](Spot s) { return std::pair<int, int>{(int) (s.x / 1000), (int) (s.y / 1000)}; };
+    if (roamSince && stoodAt > roamSince) { seen.blocked[square(roamTo)] = now + 15 * 60000; roamSince = 0; } // Something was in the way
+    if (roamSince && inside(roamTo) && away(roamTo.x, roamTo.y) > 300 && !atEnd() && now - roamSince < 40000 && !nearMine(roamTo, roamTo, 420)) return fly(roamTo.x, roamTo.y);
+    // Where it wasn't for the longest time, rather near, and rather where there was something before. Not into walls, or where no way leads to.
+    auto open = [&](Spot s) { return inside(s) && isClear(world.walls, s, {s.x + 0.01, s.y}, 150) && !nearMine(s, s, 420); };
+    for (int tries = 0; tries < 20; tries++) {
+        double best = -1;
+        for (int x = (int) (area.left / 1000); x <= (int) (area.right / 1000); x++)
+            for (int y = (int) (area.top / 1000); y <= (int) (area.bottom / 1000); y++) {
+                auto b = seen.blocked.find({x, y});
+                if (b != seen.blocked.end() && now < b->second) continue;
+                Spot middle = {std::clamp(x * 1000.0 + 500, area.left, area.right), std::clamp(y * 1000.0 + 500, area.top, area.bottom)}, s = middle;
+                for (int i = 0; i < 8 && !open(s); i++) s = {middle.x + std::cos(i * 0.7854) * 350, middle.y + std::sin(i * 0.7854) * 350};
+                if (!open(s)) continue;
+                auto v = seen.visited.find({x, y});
+                double age = v == seen.visited.end() ? 300 : std::min(300.0, (now - v->second) / 1000.0);
+                auto f = seen.finds.find({x, y});
+                double value = age * (1 + std::min(f == seen.finds.end() ? 0 : f->second, 5) * 0.4) / (away(s.x, s.y) + 2500);
+                if (value > best) { best = value; roamTo = s; }
+            }
+        if (best < 0) break;
+        if (reach(roamTo) >= 0) break;
+        seen.blocked[square(roamTo)] = now + 15 * 60000;
+    }
     roamSince = now;
     fly(roamTo.x, roamTo.y);
 }

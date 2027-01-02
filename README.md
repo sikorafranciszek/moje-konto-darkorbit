@@ -59,7 +59,7 @@ Wybierz mapę i rodzaje skrzynek, a potem kliknij **Start**. Bez wybranej mapy z
 
 - Nigdy nie strzela, ani do mobów, ani do graczy. Leci do najbliższej skrzynki, a taką, do której ktoś ma bliżej, zostawia.
 - Skrzynki **bonusowe** i **słoneczne** zbiera od razu. **Inne** to pozostałe z wydarzeń. Skrzynek na klucze i ładunku ze statków nie rusza.
-- Gdy strzela do niego gracz, od razu ucieka do portalu i czeka, aż będzie spokojnie. Gdy biją go i tam, przeskakuje na drugą stronę, a potem wraca. Przed mobami ucieka dopiero poniżej ustawionego progu życia.
+- Gdy strzela do niego gracz, od razu ucieka do portalu i czeka, aż będzie spokojnie. Gdy biją go i tam, przeskakuje na drugą stronę, a potem wraca. Z map, na które nie prowadzi stamtąd prosty powrót, jak 5-2, skacze dopiero poniżej progu życia. Przed mobami ucieka dopiero poniżej ustawionego progu życia.
 - Sam włącza niewidzialność, jeśli **CPU maskujące leży na pasku szybkiego wyboru** w grze. Naciska zwykły klawisz tego miejsca: 1–0 albo F1–F10. Każde włączenie zużywa jedno maskowanie, więc robi to najwyżej raz na minutę. Bez niego zbiera jako widoczny statek.
 - Po zniszczeniu wybiera naprawę przy najbliższym portalu i zbiera dalej. **Gra może za nią pobrać uridium**, koszt widać na liście zdarzeń. Gdy tej naprawy nie ma albo Cię na nią nie stać, naprawia się w bazie i wraca. Po szóstym zniszczeniu w ciągu godziny się zatrzymuje.
 

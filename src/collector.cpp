@@ -27,7 +27,16 @@ bool Collector::isLost(const Thing& box) const {
     });
 }
 
+void Collector::uncover() {
+    if (box) { ignored[box] = now + 300000; box = 0; } // It would open again
+    if (now - closed < 2000) return;
+    closed = now;
+    const GameWindow& w = world.windows["ore_trade"];
+    ship.clickAt(w.x + 8, w.y + 8);
+}
+
 void Collector::work() {
+    if (covered()) return uncover();
     int chosen = settings.map ? settings.map : field ? field : map;
     field = chosen;
     if (map != field) return travel(field);

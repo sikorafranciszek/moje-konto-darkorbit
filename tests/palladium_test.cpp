@@ -98,7 +98,7 @@ public:
     void lookAgain() override { looks++; looked = true; }
     void reconnect() override { reconnects++; if (deadButton) return; disconnected = silent = looked = false; loadedAt = time + 4000; }
     ULONGLONG now() override { return time; }
-    void play(Palladium& bot, double seconds) { for (ULONGLONG end = time + (ULONGLONG) (seconds * 1000); time < end && bot.finished.empty();) { bot.tick(); pass(200); } }
+    void play(Palladium& bot, double seconds) { for (ULONGLONG end = time + (ULONGLONG) (seconds * 1000); time < end;) { if (!bot.finished.empty()) { time = end; break; } bot.tick(); pass(200); } } // The time goes on, or a test that waits would never end
 };
 
 static Thing player(int id, double x, double y, int company, int stands = 0) { Thing t; t.id = id; t.kind = "Ship"; t.x = x; t.y = y; t.clickRadius = 100; t.info = {4, (double) stands, (double) company, 5}; return t; }
@@ -222,6 +222,7 @@ static void lostSilently() {
 }
 
 int main() {
+    setvbuf(stdout, nullptr, _IONBF, 0);
     SetConsoleOutputCP(CP_UTF8);
     ways();
     mines();
@@ -246,13 +247,13 @@ int main() {
     }
     {
         MadeUp g; g.map = 93; g.x = 20000; g.y = 20000; g.fill(); Palladium b(g, g.id, {}); g.play(b, 20);
-        g.players = {player(900, g.x + 900, g.y, 1), player(901, g.x + 500, g.y, 2, 1)}; int before = b.collected; g.play(b, 30);
+        g.players = {player(900, g.x + 900, g.y, 1), player(901, g.x + 500, g.y, 2, 1)}; int before = b.collected; g.cargo = 0; g.play(b, 30); g.cargo = 0; // Never full, or it flies off to sell
         check("doesn't mind its own company and allies", b.collected > before);
-        g.players = {player(902, g.x + 900, g.y, 3)}; before = b.collected; g.play(b, 40);
+        g.players = {player(902, g.x + 900, g.y, 3)}; before = b.collected; g.play(b, 40); g.cargo = 0;
         check("goes on next to a player of another company who does nothing", b.collected > before && g.map == 93);
         g.players = {player(902, g.x + 900, g.y, 3)}; g.players[0].attacks = g.id; g.play(b, 6);
         check("goes on also when that one shoots, while there's health: " + b.status, b.status.rfind("Uciekam", 0) != 0 && g.map == 93);
-        g.hitting = 30; before = g.jumps; double ran = 0; while (g.hp > 60 && !ran) { g.play(b, 0.2); if (b.status.rfind("Uciekam", 0) == 0 || b.status.rfind("Lecę dalej", 0) == 0) ran = g.hp; }
+        g.hitting = 30; before = g.jumps; double ran = 0; while (g.hp > 60 && !ran && g.jumps == before) { g.cargo = std::min(g.cargo, 100.0); g.play(b, 0.2); if (b.status.rfind("Uciekam", 0) == 0 || b.status.rfind("Lecę dalej", 0) == 0) ran = g.hp; }
         check("runs only when it's been beaten, at " + std::to_string((int) ran) + " of 1000", ran > 300 && ran < 800);
         g.players.clear(); g.hitting = 0; g.play(b, 80); before = b.collected; g.play(b, 240); check("then goes on", b.collected > before);
     }

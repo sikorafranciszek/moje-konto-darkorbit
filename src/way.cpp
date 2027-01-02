@@ -21,13 +21,15 @@ bool isClear(const std::vector<Wall>& walls, Spot a, Spot b, double distance) {
     return std::none_of(walls.begin(), walls.end(), [&](const Wall& w) { return crosses(larger(w, distance), a, b); });
 }
 
-// The nearest place that isn't too close to a wall
-static bool leave(const std::vector<Wall>& wide, double width, double height, Spot& p) {
+// The nearest place that isn't too close to a wall, and not the one behind it
+static bool leave(const std::vector<Wall>& walls, const std::vector<Wall>& wide, double width, double height, Spot& p) {
     auto good = [&](Spot q) { return q.x >= 0 && q.y >= 0 && q.x <= width && q.y <= height && std::none_of(wide.begin(), wide.end(), [&](const Wall& w) { return inside(w, q); }); };
     if (good(p)) return true;
+    Spot was = p;
+    bool within = std::any_of(walls.begin(), walls.end(), [&](const Wall& w) { return inside(w, was); }); // Then any side will do
     for (double r = 40; r < 1600; r += 40) for (int i = 0; i < 24; i++) {
         Spot q = {p.x + std::cos(i * 0.2618) * r, p.y + std::sin(i * 0.2618) * r};
-        if (good(q)) { p = q; return true; }
+        if (good(q) && (within || isClear(walls, was, q, 0))) { p = q; return true; }
     }
     return false;
 }
@@ -36,7 +38,7 @@ static std::vector<Spot> find(const std::vector<Wall>& walls, double width, doub
     std::vector<Wall> wide = mines;
     for (auto& w : walls) wide.push_back(larger(w, distance));
     Spot start = from, end = to;
-    if (!leave(wide, width, height, start) || !leave(wide, width, height, end)) return {};
+    if (!leave(walls, wide, width, height, start) || !leave(walls, wide, width, height, end)) return {};
     auto clear = [&](Spot a, Spot b) { return std::none_of(wide.begin(), wide.end(), [&](const Wall& w) { return crosses(w, a, b); }); };
     // The shortest way always turns at corners
     std::vector<Spot> spots = {start, end};
